@@ -138,7 +138,9 @@ def analyze(
 
     cache = extract_frames(video, data_dir() / "cache")
     out_dir = data_dir() / "analysis" / video.stem / detector.value
-    result = run(cache, detect, out_dir, progress=lambda s: typer.echo(f"  {s}..."))
+    result = run(
+        cache, detect, out_dir, video_path=video, progress=lambda s: typer.echo(f"  {s}...")
+    )
     near = sum(b.half == "near" for b in result.bounces)
     typer.echo(
         f"ball in {result.ball_frames}/{result.frame_count} frames; "

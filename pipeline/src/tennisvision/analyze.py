@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import uuid
@@ -12,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from tennisvision.audio import detect_hits
 from tennisvision.calibration import (
     MODEL_LINES,
     CourtCalibration,
@@ -44,8 +46,9 @@ class Bounce:
 class Hit:
     frame: int
     t: float
-    img_x: float
-    img_y: float
+    img_x: float | None
+    img_y: float | None
+    source: str = "video"
 
 
 @dataclass
@@ -56,6 +59,7 @@ class Analysis:
     frame_count: int
     bounces: list[Bounce]
     hits: list[Hit]
+    audio_av_offset_s: float | None = None
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -69,6 +73,7 @@ def run(
     detect_ball: BallDetector,
     out_dir: Path,
     *,
+    video_path: Path | None = None,
     progress: Callable[[str], None] = lambda _: None,
 ) -> Analysis:
     """`detect_ball(cache, background_bgr)` returns per-frame (x, y, ...) with NaN rows."""
@@ -82,12 +87,26 @@ def run(
 
     progress("detecting ball")
     raw = detect_ball(cache, background)
-    xy = clean_track(raw[:, :2], region_of_interest(calib))
+    cell = max(1, round(4 * cache.index.width / REFERENCE_WIDTH))
+    xy = clean_track(raw[:, :2], region_of_interest(calib), cell_px=cell)
     np.save(out_dir / "ball_xy.npy", xy)
 
     progress("finding bounces and hits")
-    events = detect_events(xy)
-    analysis = build_analysis(cache, calib, xy, events)
+    events = detect_events_scaled(xy, cache.index.width)
+    audio_hits: list[float] = []
+    av_offset: float | None = None
+    if video_path is not None:
+        progress("listening for racket hits")
+        found = detect_hits(
+            video_path, [cache.index.timestamps[e.frame] for e in events if e.kind == "hit"]
+        )
+        if found is not None:
+            audio_hits, av_offset = found
+            events = refine_with_audio_hits(
+                events, xy, audio_hits, cache.index.timestamps, cache.index.width
+            )
+    analysis = build_analysis(cache, calib, xy, events, audio_hits)
+    analysis.audio_av_offset_s = None if av_offset is None else round(av_offset, 3)
     (out_dir / "analysis.json").write_text(json.dumps(analysis.as_dict(), indent=2))
     (out_dir / "predictions.labels.json").write_text(
         to_labelset(cache, xy, events).model_dump_json(indent=2, exclude_none=True)
@@ -129,13 +148,38 @@ def first_bounces_only(
 
 
 def build_analysis(
-    cache: FrameCache, calib: CourtCalibration, xy: np.ndarray, events: list[BallEvent]
+    cache: FrameCache,
+    calib: CourtCalibration,
+    xy: np.ndarray,
+    events: list[BallEvent],
+    audio_hits: list[float] | None = None,
+    *,
+    same_hit_s: float = 0.15,
+    video_hit_min_ratio: float = float("inf"),
 ) -> Analysis:
+    """Audio hits, when available, are the hit list, minus ones that coincide with a
+    bounce (a loud landing). Video hits are used when there is no audio; with audio,
+    only video hits at least `video_hit_min_ratio` are added (off by default: on the
+    reference clips they cost more precision than they added recall)."""
     ts = cache.index.timestamps
-    bounces, hits = [], []
+    ts_arr = np.asarray(ts)
+    bounces: list[Bounce] = []
+    hits: list[Hit] = []
+    bounce_t = [ts[e.frame] for e in events if e.kind == "bounce"]
+    audio_hits = [t for t in audio_hits or [] if all(abs(t - b) > same_hit_s for b in bounce_t)]
+    for t in audio_hits:
+        f = int(np.clip(np.searchsorted(ts_arr, t), 0, len(ts) - 1))
+        x, y = (
+            (None, None)
+            if np.isnan(xy[f, 0])
+            else (round(float(xy[f, 0]), 1), round(float(xy[f, 1]), 1))
+        )
+        hits.append(Hit(f, round(float(t), 3), x, y, "audio"))
     for e in events:
         if e.kind == "hit":
-            hits.append(Hit(e.frame, round(ts[e.frame], 3), round(e.x, 1), round(e.y, 1)))
+            confident = not audio_hits or e.speed_ratio >= video_hit_min_ratio
+            if confident and not any(abs(ts[e.frame] - t) <= same_hit_s for t in audio_hits):
+                hits.append(Hit(e.frame, round(ts[e.frame], 3), round(e.x, 1), round(e.y, 1)))
             continue
         cx, cy = (float(v) for v in calib.to_court(np.array([[e.x, e.y]]))[0])
         if not plausible_bounce(cx, cy):
@@ -159,8 +203,75 @@ def build_analysis(
         ball_frames=int((~np.isnan(xy[:, 0])).sum()),
         frame_count=cache.index.frame_count,
         bounces=bounces,
-        hits=hits,
+        hits=sorted(hits, key=lambda h: h.t),
     )
+
+
+REFERENCE_WIDTH = 1280
+
+
+def detect_events_scaled(xy: np.ndarray, width: int, **kwargs: float) -> list[BallEvent]:
+    """Event thresholds are in pixels tuned at 1280 px wide; run at that scale."""
+    k = REFERENCE_WIDTH / width
+    return [
+        BallEvent(e.kind, e.frame, e.x / k, e.y / k, e.kink, e.speed_ratio)
+        for e in detect_events(xy * k, **kwargs)  # type: ignore[arg-type]
+    ]
+
+
+def refine_with_audio_hits(
+    events: list[BallEvent],
+    xy: np.ndarray,
+    hit_t: list[float],
+    timestamps: list[float],
+    width: int,
+    *,
+    hit_tol_s: float = 0.15,
+    min_gap_s: float = 0.5,
+    max_gap_s: float = 3.0,
+    clear_bounce_ratio: float = 0.8,
+    search_min_kink: float | None = 1.0,
+) -> list[BallEvent]:
+    """Use racket-hit times from audio to fix and complete the video events.
+
+    - An ambiguous kink at a racket hit is a hit. A kink that clearly lost speed
+      (ratio < `clear_bounce_ratio`) stays a bounce: a ball landing near the camera is
+      loud enough to sound like a hit.
+    - Between two consecutive hits there is one first bounce. When none was found,
+      look again inside that window with a lower kink threshold.
+    """
+    ts = np.asarray(timestamps)
+    hits = sorted(hit_t)
+
+    def near_hit(frame: int) -> bool:
+        return any(abs(ts[frame] - h) <= hit_tol_s for h in hits)
+
+    out = [
+        BallEvent("hit", e.frame, e.x, e.y, e.kink, e.speed_ratio)
+        if near_hit(e.frame) and e.speed_ratio >= clear_bounce_ratio
+        else e
+        for e in events
+    ]
+    if search_min_kink is None:
+        return out
+    for h1, h2 in itertools.pairwise(hits):
+        if not min_gap_s <= h2 - h1 <= max_gap_s:
+            continue
+        f1 = int(np.searchsorted(ts, h1 + hit_tol_s))
+        f2 = int(np.searchsorted(ts, h2 - hit_tol_s))
+        if f2 - f1 < 4 or any(e.kind == "bounce" and f1 <= e.frame < f2 for e in out):
+            continue
+        window = np.full_like(xy, np.nan)
+        window[f1:f2] = xy[f1:f2]
+        found = [
+            e
+            for e in detect_events_scaled(window, width, min_kink=search_min_kink)
+            if f1 <= e.frame < f2 and not near_hit(e.frame)
+        ]
+        if found:
+            best = max(found, key=lambda e: e.kink)
+            out.append(BallEvent("bounce", best.frame, best.x, best.y, best.kink, best.speed_ratio))
+    return sorted(out, key=lambda e: e.frame)
 
 
 def to_labelset(cache: FrameCache, xy: np.ndarray, events: list[BallEvent]) -> LabelSet:
