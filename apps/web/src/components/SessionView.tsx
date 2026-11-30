@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import CourtMap from "@/components/CourtMap";
 import Player, { type Overlays, type PlayerHandle } from "@/components/Player";
+import SetupCard from "@/components/SetupCard";
 import { fileUrl, getAnalysis, getSession, videoUrl, type Analysis, type Session } from "@/lib/api";
 import { bouncesInRally, sortedRallies } from "@/lib/rallies";
 import {
@@ -117,6 +118,7 @@ export default function SessionView({ id }: { id: string }) {
                 )}
               </span>
             </div>
+            {analysis.setup && <SetupCard setup={analysis.setup} />}
             <RallyList
               analysis={analysis}
               selected={selected}
@@ -135,16 +137,14 @@ export default function SessionView({ id }: { id: string }) {
               <MapHeader analysis={analysis} selected={selected} onShowAll={() => setSelected(null)} />
               <CourtMap
                 bounces={
-                  selected === null
-                    ? analysis.bounces
-                    : bouncesInRally(analysis, sortedRallies(analysis), selected)
+                  selected === null ? analysis.bounces : bouncesInRally(analysis, sortedRallies(analysis), selected)
                 }
                 onSelect={(t) => player.current?.seek(t)}
               />
               <SpeedLegend />
               <p className="mt-2 text-xs text-muted">
-                Filled = in, ring = out or net (net balls sit on the net line). Far half shows the near
-                player&apos;s shots. Click a mark to watch it.
+                Filled = in, ring = out or net (net balls sit on the net line). Far half shows the near player&apos;s
+                shots. Click a mark to watch it.
               </p>
             </div>
           </aside>

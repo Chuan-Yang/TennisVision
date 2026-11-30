@@ -46,6 +46,8 @@ export interface Session {
   progress: number;
   error: string | null;
   created_by_email: string | null;
+  created_by: string | null;
+  updated_at: number;
 }
 
 export interface Bounce {
@@ -87,6 +89,23 @@ export interface Shot {
   speed_kmh: number;
 }
 
+export interface SetupIssue {
+  code: string;
+  severity: "warning" | "tip";
+  message: string;
+}
+
+export interface SetupReport {
+  fps: number;
+  width: number;
+  height: number;
+  camera_height_m: number | null;
+  camera_behind_baseline_m: number | null;
+  camera_offset_m: number | null;
+  court_corners_in_frame: number | null;
+  issues: SetupIssue[];
+}
+
 export interface Analysis {
   bounces: Bounce[];
   hits: Hit[];
@@ -95,15 +114,24 @@ export interface Analysis {
   ball_frames: number;
   frame_count: number;
   video?: { width: number; height: number; fps: number };
+  setup?: SetupReport | null;
   files: string[];
 }
 
-const SESSION_COLUMNS = "id,title,filename,created_at,status,stage,progress,error,created_by_email";
+const SESSION_COLUMNS =
+  "id,title,filename,created_at,updated_at,status,stage,progress,error,created_by_email,created_by";
 
-type SessionRow = Omit<Session, "created_at"> & { created_at: string };
+type SessionRow = Omit<Session, "created_at" | "updated_at"> & {
+  created_at: string;
+  updated_at: string;
+};
 type Result<T> = { data: T | null; error: { message: string } | null };
 
-const toSession = (r: SessionRow): Session => ({ ...r, created_at: Date.parse(r.created_at) / 1000 });
+const toSession = (r: SessionRow): Session => ({
+  ...r,
+  created_at: Date.parse(r.created_at) / 1000,
+  updated_at: Date.parse(r.updated_at) / 1000,
+});
 
 function check<T>(res: Result<T>): T {
   if (res.error) throw new ApiError(res.error.message, 500);
@@ -131,14 +159,14 @@ type AnalysisRow = {
 };
 
 export async function getAnalysis(id: string): Promise<Analysis> {
-  const res = await browserSupabase()
-    .from("sessions")
-    .select("analysis,video_meta,files")
-    .eq("id", id)
-    .maybeSingle();
+  const res = await browserSupabase().from("sessions").select("analysis,video_meta,files").eq("id", id).maybeSingle();
   const row = check(res as Result<AnalysisRow>);
   if (!row.analysis) throw new ApiError("Analysis not ready.", 404);
-  return { ...row.analysis, video: row.video_meta ?? undefined, files: row.files };
+  return {
+    ...row.analysis,
+    video: row.video_meta ?? undefined,
+    files: row.files,
+  };
 }
 
 export const deleteSession = (id: string) => request<void>(`/api/sessions/${id}`, { method: "DELETE" });
@@ -148,36 +176,81 @@ export const reanalyzeSession = (id: string) => request<void>(`/api/sessions/${i
 export const videoUrl = (id: string) => `/api/sessions/${id}/files/video`;
 export const fileUrl = (id: string, name: string) => `/api/sessions/${id}/files/${name}?download=1`;
 
-const PARALLEL_PARTS = 4;
+const PARALLEL_PARTS = 3;
+
+export interface UploadProgress {
+  fraction: number;
+  bytesPerSecond: number | null;
+  secondsLeft: number | null;
+}
+
+/** PUT one part with XHR (fetch reports no upload progress). Resolves with its ETag. */
+function putPart(url: string, blob: Blob, onBytes: (loaded: number) => void): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.upload.onprogress = (e) => onBytes(e.loaded);
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new ApiError(`Storage rejected an upload part (${xhr.status}).`, xhr.status));
+        return;
+      }
+      const etag = xhr.getResponseHeader("ETag");
+      if (etag) resolve(etag);
+      else reject(new ApiError("Storage hid the ETag header (check the bucket's CORS ExposeHeaders).", 0));
+    };
+    xhr.onerror = () => reject(new TypeError("network error"));
+    xhr.onabort = () => reject(new TypeError("upload aborted"));
+    xhr.send(blob);
+  });
+}
 
 /** Uploads straight to storage in parts (presigned URLs), then queues the session for analysis. */
 export async function uploadSession(
   file: File,
   title: string,
-  onProgress: (fraction: number) => void,
+  onProgress: (p: UploadProgress) => void,
+  onStart?: (id: string) => void,
 ): Promise<{ id: string }> {
   const start = await request<{ id: string; partSize: number; urls: string[] }>("/api/uploads", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ filename: file.name, size: file.size, title }),
   });
+  onStart?.(start.id);
   const parts: { PartNumber: number; ETag: string }[] = [];
-  let sent = 0;
+  const inFlight = new Map<number, number>();
+  let done = 0;
   let next = 0;
+  const startedAt = performance.now();
 
-  async function putPart(index: number): Promise<void> {
+  function report() {
+    let sent = done;
+    for (const loaded of inFlight.values()) sent += loaded;
+    const elapsed = (performance.now() - startedAt) / 1000;
+    const rate = elapsed > 2 && sent > 0 ? sent / elapsed : null;
+    onProgress({
+      fraction: Math.min(sent / file.size, 1),
+      bytesPerSecond: rate,
+      secondsLeft: rate ? (file.size - sent) / rate : null,
+    });
+  }
+
+  async function sendPart(index: number): Promise<void> {
     const blob = file.slice(index * start.partSize, Math.min(file.size, (index + 1) * start.partSize));
     for (let attempt = 1; ; attempt++) {
       try {
-        const res = await fetch(start.urls[index], { method: "PUT", body: blob });
-        if (!res.ok) throw new ApiError(`Storage rejected part ${index + 1} (${res.status}).`, res.status);
-        const etag = res.headers.get("ETag");
-        if (!etag) throw new ApiError("Storage hid the ETag header (check the bucket's CORS ExposeHeaders).", 0);
+        const etag = await putPart(start.urls[index], blob, (loaded) => {
+          inFlight.set(index, loaded);
+          report();
+        });
+        inFlight.delete(index);
         parts.push({ PartNumber: index + 1, ETag: etag });
-        sent += blob.size;
-        onProgress(sent / file.size);
+        done += blob.size;
+        report();
         return;
       } catch (err) {
+        inFlight.delete(index);
         if (attempt >= 3) throw err;
         await new Promise((r) => setTimeout(r, 1000 * attempt));
       }
@@ -185,9 +258,10 @@ export async function uploadSession(
   }
 
   async function lane(): Promise<void> {
-    while (next < start.urls.length) await putPart(next++);
+    while (next < start.urls.length) await sendPart(next++);
   }
 
+  report();
   try {
     await Promise.all(Array.from({ length: Math.min(PARALLEL_PARTS, start.urls.length) }, lane));
   } catch (err) {

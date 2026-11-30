@@ -72,11 +72,25 @@ NO_COURT = (
 )
 
 
-def failure_message(exc: Exception) -> str:
+def failure_message(exc: Exception, video: Path | None = None) -> str:
     """What the session page shows when analysis fails."""
     if isinstance(exc, ValueError) and "no court model fit" in str(exc):
-        return NO_COURT
+        return " ".join([NO_COURT, *video_hints(video)])[:1000]
     return f"{type(exc).__name__}: {exc}"[:500]
+
+
+def video_hints(video: Path | None) -> list[str]:
+    """Setup problems readable from the file alone (portrait, frame rate, resolution)."""
+    if video is None or not video.exists():
+        return []
+    try:
+        from tennisvision.setup_check import video_issues
+        from tennisvision.video import probe
+
+        info = probe(video)
+        return [i.message for i in video_issues(info.avg_fps, info.width, info.height)]
+    except Exception:
+        return []
 
 
 def finite_json(value: Any) -> Any:
@@ -165,7 +179,7 @@ class Worker:
             logger.exception("analysis failed", extra={"session_id": sid})
             if copy_key and copy_key != row["video_key"]:
                 self._quietly(self.storage.delete, copy_key)
-            self.db.update(sid, status="failed", stage="failed", error=failure_message(exc))
+            self.db.update(sid, status="failed", stage="failed", error=failure_message(exc, video))
         finally:
             shutil.rmtree(job_dir, ignore_errors=True)
 

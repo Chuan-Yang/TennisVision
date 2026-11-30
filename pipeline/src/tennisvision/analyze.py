@@ -28,6 +28,7 @@ from tennisvision.events import BallEvent, clean_track, detect_events
 from tennisvision.frames import FrameCache
 from tennisvision.labels import BallPoint, Event, LabelSet
 from tennisvision.rallies import Rally, segment_rallies
+from tennisvision.setup_check import setup_report
 from tennisvision.speed import Landing, ShotSpeed, shot_speeds
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ class Analysis:
     audio_av_offset_s: float | None = None
     rallies: list[Rally] = field(default_factory=list)
     shots: list[ShotSpeed] = field(default_factory=list)
+    setup: dict[str, object] | None = None
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -97,6 +99,13 @@ def run(
     analysis, xy, events = analyze_track(
         cache, calib, raw, video_path=video_path, progress=progress
     )
+    analysis.setup = setup_report(
+        cache.index.timestamps,
+        cache.index.width,
+        cache.index.height,
+        calib,
+        _camera_or_none(calib),
+    ).as_dict()
     np.save(out_dir / "ball_xy.npy", xy)
     (out_dir / "analysis.json").write_text(json.dumps(analysis.as_dict(), indent=2))
     (out_dir / "predictions.labels.json").write_text(
