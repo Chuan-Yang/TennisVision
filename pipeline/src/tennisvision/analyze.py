@@ -22,11 +22,13 @@ from tennisvision.calibration import (
     region_of_interest,
     video_backgrounds,
 )
+from tennisvision.camera import Camera, camera_from_calibration
 from tennisvision.court import DOUBLES_WIDTH, LENGTH, in_singles_court
 from tennisvision.events import BallEvent, clean_track, detect_events
 from tennisvision.frames import FrameCache
 from tennisvision.labels import BallPoint, Event, LabelSet
 from tennisvision.rallies import Rally, segment_rallies
+from tennisvision.speed import ShotSpeed, shot_speeds
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +64,7 @@ class Analysis:
     hits: list[Hit]
     audio_av_offset_s: float | None = None
     rallies: list[Rally] = field(default_factory=list)
+    shots: list[ShotSpeed] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -110,6 +113,14 @@ def run(
     analysis = build_analysis(cache, calib, xy, events, audio_hits)
     analysis.audio_av_offset_s = None if av_offset is None else round(av_offset, 3)
     analysis.rallies = rallies_for(analysis, cache.index.timestamps)
+    camera = _camera_or_none(calib)
+    if camera is not None:
+        analysis.shots = shot_speeds(
+            [(h.t, h.frame) for h in analysis.hits],
+            [(b.t, b.court_x, b.court_y) for b in analysis.bounces],
+            xy,
+            camera,
+        )
     (out_dir / "analysis.json").write_text(json.dumps(analysis.as_dict(), indent=2))
     (out_dir / "predictions.labels.json").write_text(
         to_labelset(cache, xy, events).model_dump_json(indent=2, exclude_none=True)
@@ -135,6 +146,36 @@ def plausible_bounce(
     error is meters on court."""
     half_w, half_l = DOUBLES_WIDTH / 2, LENGTH / 2
     return abs(court_x) <= half_w + side_m and -half_l - near_m <= court_y <= half_l + far_m
+
+
+BOUNCE_CENTER_HEIGHT_M = 0.15
+
+
+def _camera_or_none(calib: CourtCalibration) -> Camera | None:
+    try:
+        return camera_from_calibration(calib)
+    except ValueError:
+        return None
+
+
+def bounce_on_court(
+    px: float, py: float, calib: CourtCalibration, camera: Camera | None
+) -> tuple[float, float]:
+    """Court position of a bounce seen at pixel (px, py).
+
+    The detected point is the ball's center (3.3 cm up), raised a little more by motion
+    blur and by catching the bounce up to a frame early. From a low camera the far
+    court is seen at a grazing angle, where treating that point as ground contact
+    pushes bounces meters too deep. So intersect the camera ray with a plane at the
+    effective center height (fitted on the reference clips: 0.15 m fixes near and far
+    halves alike) rather than with the ground.
+    """
+    if camera is not None:
+        p = camera.point_on_plane_z(px, py, BOUNCE_CENTER_HEIGHT_M)
+        if p is not None:
+            return float(p[0]), float(p[1])
+    x, y = calib.to_court(np.array([[px, py]]))[0]
+    return float(x), float(y)
 
 
 def first_bounces_only(
@@ -174,6 +215,7 @@ def build_analysis(
     reference clips they cost more precision than they added recall)."""
     ts = cache.index.timestamps
     ts_arr = np.asarray(ts)
+    camera = _camera_or_none(calib)
     bounces: list[Bounce] = []
     hits: list[Hit] = []
     bounce_t = [ts[e.frame] for e in events if e.kind == "bounce"]
@@ -192,7 +234,7 @@ def build_analysis(
             if confident and not any(abs(ts[e.frame] - t) <= same_hit_s for t in audio_hits):
                 hits.append(Hit(e.frame, round(ts[e.frame], 3), round(e.x, 1), round(e.y, 1)))
             continue
-        cx, cy = (float(v) for v in calib.to_court(np.array([[e.x, e.y]]))[0])
+        cx, cy = bounce_on_court(e.x, e.y, calib, camera)
         if not plausible_bounce(cx, cy):
             continue
         bounces.append(
@@ -368,7 +410,34 @@ def compare_with_swingvision(
         [float(b["t"]) for b in sv_bounces],
         video_end_t=float("inf"),
     )
+    speed_pairs = [
+        (s, v)
+        for s in analysis.shots
+        for v in shots
+        if v.get("hit_t") is not None
+        and v.get("stroke") != "feed"
+        and v.get("speed_kmh")
+        and abs(v["hit_t"] - s.hit_t) <= 0.2
+    ]
+    ratios = np.array([s.speed_kmh / v["speed_kmh"] for s, v in speed_pairs])
+
+    def speed_stats(who: str | None) -> dict[str, object]:
+        r = np.array(
+            [s.speed_kmh / v["speed_kmh"] for s, v in speed_pairs if who is None or s.hitter == who]
+        )
+        if not len(r):
+            return {"n": 0}
+        return {
+            "n": len(r),
+            "ratio_median": round(float(np.median(r)), 2),
+            "abs_error_pct_median": round(float(np.median(np.abs(r - 1))) * 100, 1),
+        }
+
     return {
+        "speed_shots_ours": len(analysis.shots),
+        "speed_vs_swingvision": speed_stats(None) if len(ratios) else {"n": 0},
+        "speed_near_hitter": speed_stats("near"),
+        "speed_far_hitter": speed_stats("far"),
         "rallies_ours": len(analysis.rallies),
         "rallies_swingvision": len(sv_rallies),
         "rally_shots_ours": [r.shots for r in analysis.rallies],
