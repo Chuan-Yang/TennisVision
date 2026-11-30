@@ -59,6 +59,8 @@ export interface Bounce {
   in_singles: boolean;
   result: "in" | "out" | "net";
   speed_kmh: number | null;
+  /** Not seen: a player hid the bounce; placed from the ball's flight before it. */
+  predicted?: boolean;
 }
 
 export interface Hit {

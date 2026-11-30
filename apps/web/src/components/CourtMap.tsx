@@ -28,14 +28,17 @@ export default function CourtMap({ bounces, onSelect }: { bounces: Bounce[]; onS
             cy={y}
             r={4}
             fill={b.result === "in" ? color : "none"}
+            fillOpacity={b.predicted ? 0.45 : 1}
             stroke={color}
             strokeWidth={1.5}
+            strokeDasharray={b.predicted ? "2 1.5" : undefined}
             className={onSelect ? "cursor-pointer" : undefined}
             onClick={onSelect ? () => onSelect(Math.max(0, b.t - 2)) : undefined}
           >
             <title>
               {`${b.result === "net" ? "Net" : b.result === "in" ? "In" : "Out"} at ${b.t.toFixed(1)}s` +
-                (b.speed_kmh != null ? ` · ${Math.round(b.speed_kmh)} km/h` : "")}
+                (b.speed_kmh != null ? ` · ${Math.round(b.speed_kmh)} km/h` : "") +
+                (b.predicted ? " · predicted (bounce hidden)" : "")}
             </title>
           </circle>
         );

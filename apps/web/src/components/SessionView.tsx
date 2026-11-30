@@ -143,7 +143,7 @@ export default function SessionView({ id }: { id: string }) {
               />
               <SpeedLegend />
               <p className="mt-2 text-xs text-muted">
-                Filled = in, ring = out or net (net balls sit on the net line). Far half shows the near player&apos;s
+                Filled = in, ring = out or net (net balls sit on the net line), dashed = predicted because a player hid the bounce. Far half shows the near player&apos;s
                 shots. Click a mark to watch it.
               </p>
             </div>

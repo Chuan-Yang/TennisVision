@@ -147,7 +147,21 @@ function drawOverlays(ctx: CanvasRenderingContext2D, box: Box, t: number, a: Ana
       const fresh = t - b.t < FRESH_BOUNCE_S;
       ctx.beginPath();
       ctx.arc(x, y, fresh ? r * 1.8 : r, 0, Math.PI * 2);
-      if (b.result === "in") {
+      if (b.predicted) {
+        // Bounce hidden from the camera: lighter, with a dashed outline.
+        ctx.save();
+        ctx.setLineDash([2, 2]);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        if (b.result === "in") {
+          ctx.globalAlpha = 0.45;
+          ctx.fillStyle = color;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        ctx.stroke();
+        ctx.restore();
+      } else if (b.result === "in") {
         ctx.fillStyle = color;
         ctx.fill();
       } else {

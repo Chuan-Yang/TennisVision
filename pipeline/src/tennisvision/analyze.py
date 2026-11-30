@@ -25,6 +25,7 @@ from tennisvision.calibration import (
 from tennisvision.camera import Camera, camera_from_calibration
 from tennisvision.court import DOUBLES_WIDTH, LENGTH, SINGLES_WIDTH, in_singles_court
 from tennisvision.events import BallEvent, clean_track, detect_events
+from tennisvision.flight import predict_landing
 from tennisvision.frames import FrameCache
 from tennisvision.labels import BallPoint, Event, LabelSet
 from tennisvision.rallies import Rally, segment_rallies
@@ -46,6 +47,7 @@ class Bounce:
     in_singles: bool
     result: str = ""
     speed_kmh: float | None = None
+    predicted: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,8 +150,13 @@ def analyze_track(
         )
     analysis = build_analysis(cache, calib, xy, events, hits_t)
     analysis.audio_av_offset_s = None if av_offset is None else round(av_offset, 3)
-    analysis.rallies = rallies_for(analysis, cache.index.timestamps)
     camera = _camera_or_none(calib)
+    if camera is not None:
+        progress("predicting hidden landings")
+        analysis.bounces = add_predicted_landings(
+            analysis, xy, camera, cache.index.timestamps, cache.index.width
+        )
+    analysis.rallies = rallies_for(analysis, cache.index.timestamps)
     if camera is not None:
         analysis.shots = shot_speeds(
             [(h.t, h.frame) for h in analysis.hits],
@@ -162,6 +169,50 @@ def analyze_track(
         # Now that landings are called in/out/net, a dead ball ends its rally.
         analysis.rallies = rallies_for(analysis, cache.index.timestamps, split_at_dead_balls=True)
     return analysis, xy, events
+
+
+def add_predicted_landings(
+    analysis: Analysis, xy: np.ndarray, camera: Camera, timestamps: list[float], width: int
+) -> list[Bounce]:
+    """Near-side landings a player hid, predicted from the ball's flight (`flight`).
+
+    Before each hit, the shot it returns must have landed. When the last event before
+    the hit is not already a near-side landing, fit the flight seen since that event
+    and fly it to the ground. Predicted landings are marked `predicted`.
+    """
+    ts = np.asarray(timestamps)
+    out = list(analysis.bounces)
+    events = sorted(
+        [(h.t, "hit", "") for h in analysis.hits] + [(b.t, "bounce", b.half) for b in out]
+    )
+    for i, (t, kind, _) in enumerate(events):
+        if kind != "hit" or i == 0:
+            continue
+        prev_t, prev_kind, prev_half = events[i - 1]
+        if prev_kind == "bounce" and prev_half == "near":
+            continue
+        if t - prev_t < 0.3:
+            continue
+        # A rally's first shot can follow a long pause; only the last 3 s can matter.
+        after = max(prev_t, t - 3.0)
+        p = predict_landing(xy, ts, camera, after, t, max_rms_px=3.0 * width / 1280)
+        if p is None or not plausible_bounce(p.x, p.y):
+            continue
+        img = camera.project(np.array([[p.x, p.y, 0.0]]))[0]
+        out.append(
+            Bounce(
+                frame=int(np.clip(np.searchsorted(ts, p.t), 0, len(ts) - 1)),
+                t=p.t,
+                img_x=round(float(img[0]), 1),
+                img_y=round(float(img[1]), 1),
+                court_x=p.x,
+                court_y=p.y,
+                half="near" if p.y < 0 else "far",
+                in_singles=in_singles_court(p.x, p.y),
+                predicted=True,
+            )
+        )
+    return sorted(out, key=lambda b: b.t)
 
 
 # An out call closer to the line than this is within our position error (~1 m median
