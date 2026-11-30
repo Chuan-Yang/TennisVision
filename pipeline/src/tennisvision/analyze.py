@@ -7,7 +7,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import cv2
@@ -28,7 +28,7 @@ from tennisvision.events import BallEvent, clean_track, detect_events
 from tennisvision.frames import FrameCache
 from tennisvision.labels import BallPoint, Event, LabelSet
 from tennisvision.rallies import Rally, segment_rallies
-from tennisvision.speed import ShotSpeed, shot_speeds
+from tennisvision.speed import Landing, ShotSpeed, shot_speeds
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,8 @@ class Bounce:
     court_y: float
     half: str
     in_singles: bool
+    result: str = ""
+    speed_kmh: float | None = None
 
 
 @dataclass(frozen=True)
@@ -117,10 +119,12 @@ def run(
     if camera is not None:
         analysis.shots = shot_speeds(
             [(h.t, h.frame) for h in analysis.hits],
-            [(b.t, b.court_x, b.court_y) for b in analysis.bounces],
+            [Landing(b.t, b.court_x, b.court_y, b.img_x, b.img_y) for b in analysis.bounces],
             xy,
             camera,
         )
+        analysis.bounces = attach_shots(analysis.bounces, analysis.shots)
+        analysis.bounces = add_unreturned_net_balls(analysis, xy, camera, cache.index.timestamps)
     (out_dir / "analysis.json").write_text(json.dumps(analysis.as_dict(), indent=2))
     (out_dir / "predictions.labels.json").write_text(
         to_labelset(cache, xy, events).model_dump_json(indent=2, exclude_none=True)
@@ -135,6 +139,84 @@ def rallies_for(analysis: Analysis, timestamps: list[float]) -> list[Rally]:
         [b.t for b in analysis.bounces],
         video_end_t=float(timestamps[-1]),
     )
+
+
+def attach_shots(bounces: list[Bounce], shots: list[ShotSpeed]) -> list[Bounce]:
+    """Give each landing its shot's speed and result; net balls move to the net line.
+
+    `half` stays "the half opposite the hitter" so the UI can tell whose shot it was.
+    """
+    by_t = {round(s.bounce_t, 3): s for s in shots}
+    out = []
+    for b in bounces:
+        s = by_t.get(round(b.t, 3))
+        if s is None:
+            out.append(replace(b, result="in" if b.in_singles else "out"))
+            continue
+        half = "far" if s.hitter == "near" else "near"
+        out.append(
+            replace(
+                b,
+                court_x=s.bounce_x,
+                court_y=s.bounce_y,
+                half=half,
+                in_singles=s.result == "in",
+                result=s.result,
+                speed_kmh=s.speed_kmh,
+            )
+        )
+    return out
+
+
+NET_BALL_DELAY_S = 0.9
+
+
+def add_unreturned_net_balls(
+    analysis: Analysis, xy: np.ndarray, camera: Camera, timestamps: list[float]
+) -> list[Bounce]:
+    """A rally that ends on a hit with no landing after it most likely ended in the net
+    (on the reference session 5 of SwingVision's 6 net balls end a rally this way; the
+    tracker rarely sees the ball at the net itself). Place one on the net line.
+
+    Across-court position: the last tracked ball point after the hit, traced to the net
+    plane; centered when there is none. Hitter: whoever received the previous landing.
+    """
+    ts = np.asarray(timestamps)
+    shot_hits = {round(s.hit_t, 3) for s in analysis.shots}
+    out = list(analysis.bounces)
+    for rally in analysis.rallies:
+        hits = [h for h in analysis.hits if rally.first_event_t <= h.t <= rally.last_event_t]
+        if not hits or round(hits[-1].t, 3) in shot_hits:
+            continue
+        last = hits[-1]
+        if any(last.t < b.t <= last.t + 2.5 for b in analysis.bounces):
+            continue
+        t = last.t + NET_BALL_DELAY_S
+        f0, f1 = (int(np.searchsorted(ts, v)) for v in (last.t, t + 0.5))
+        x_net = 0.0
+        seen = np.flatnonzero(~np.isnan(xy[f0:f1, 0]))
+        if len(seen):
+            px, py = xy[f0 + seen[-1]]
+            p = camera.point_on_plane_y(float(px), float(py), 0.0)
+            if p is not None and abs(p[0]) < 6.4:
+                x_net = float(p[0])
+        before = [b for b in analysis.bounces if b.t < last.t]
+        hitter = before[-1].half if before else "near"
+        frame = int(np.clip(np.searchsorted(ts, t), 0, len(ts) - 1))
+        out.append(
+            Bounce(
+                frame=frame,
+                t=round(float(t), 3),
+                img_x=-1.0,
+                img_y=-1.0,
+                court_x=round(x_net, 3),
+                court_y=0.0,
+                half="far" if hitter == "near" else "near",
+                in_singles=False,
+                result="net",
+            )
+        )
+    return sorted(out, key=lambda b: b.t)
 
 
 def plausible_bounce(

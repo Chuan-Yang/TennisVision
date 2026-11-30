@@ -13,12 +13,26 @@ export const PLAYER_COLOR: Record<Player, string> = {
   far: "#fb923c",
 };
 
+/** Ball-mark colors by shot speed. */
+export const SPEED_BANDS = [
+  { label: "< 30 km/h", color: "#ffffff", max: 30 },
+  { label: "30–70 km/h", color: "#4ade80", max: 70 },
+  { label: "> 70 km/h", color: "#fb923c", max: Infinity },
+] as const;
+export const NO_SPEED_COLOR = "#9ca3af";
+
+export function speedColor(kmh: number | null | undefined): string {
+  if (kmh == null) return NO_SPEED_COLOR;
+  return (SPEED_BANDS.find((b) => kmh < b.max) ?? SPEED_BANDS[SPEED_BANDS.length - 1]).color;
+}
+
 export interface PlayerStats {
   shotsWithSpeed: number;
   avgKmh: number | null;
   maxKmh: number | null;
   bouncesIn: number;
   bouncesOut: number;
+  nets: number;
 }
 
 export function hitterOfBounce(half: "near" | "far"): Player {
@@ -32,8 +46,9 @@ export function playerStats(a: Analysis, player: Player): PlayerStats {
     shotsWithSpeed: speeds.length,
     avgKmh: speeds.length ? Math.round(speeds.reduce((x, y) => x + y, 0) / speeds.length) : null,
     maxKmh: speeds.length ? Math.round(Math.max(...speeds)) : null,
-    bouncesIn: bounces.filter((b) => b.in_singles).length,
-    bouncesOut: bounces.filter((b) => !b.in_singles).length,
+    bouncesIn: bounces.filter((b) => b.result === "in").length,
+    bouncesOut: bounces.filter((b) => b.result === "out").length,
+    nets: bounces.filter((b) => b.result === "net").length,
   };
 }
 

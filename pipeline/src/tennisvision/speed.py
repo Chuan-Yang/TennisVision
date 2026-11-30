@@ -22,17 +22,28 @@ from typing import Literal
 import numpy as np
 
 from tennisvision.camera import Camera
-from tennisvision.court import LENGTH
+from tennisvision.court import LENGTH, in_singles_court
 
 DRAG_PER_M = 0.010
 CONTACT_HEIGHT_M = 1.0
+
+
+Result = Literal["in", "out", "net"]
+Hitter = Literal["near", "far"]
+
+NET_HEIGHT_M = 1.07
+# Faster than any rally ball at this level: a "bounce" that implies this is the ball
+# hitting the net, which from a low camera shares its pixel with a deep far-court bounce.
+IMPLAUSIBLE_KMH = 120.0
+SHORT_OF_NET_M = 4.0
+ALTERNATION_GAP_S = 3.0
 
 
 @dataclass(frozen=True)
 class ShotSpeed:
     hit_t: float
     bounce_t: float
-    hitter: Literal["near", "far"]
+    hitter: Hitter
     hit_x: float
     hit_y: float
     hit_z: float
@@ -43,6 +54,16 @@ class ShotSpeed:
     avg_kmh: float
     speed_kmh: float
     hit_from_ball: bool
+    result: Result = "in"
+
+
+@dataclass(frozen=True)
+class Landing:
+    t: float
+    court_x: float
+    court_y: float
+    img_x: float
+    img_y: float
 
 
 def launch_speed(distance_m: float, flight_s: float, drag_per_m: float = DRAG_PER_M) -> float:
@@ -69,7 +90,7 @@ def ball_pixel_at(
 
 def shot_speeds(
     hits: Sequence[tuple[float, int]],
-    bounces: Sequence[tuple[float, float, float]],
+    landings: Sequence[Landing],
     xy: np.ndarray,
     camera: Camera,
     *,
@@ -77,50 +98,88 @@ def shot_speeds(
     max_flight_s: float = 2.5,
     behind_baseline_m: float = 0.0,
 ) -> list[ShotSpeed]:
-    """`hits`: (time, frame). `bounces`: (time, court_x, court_y)."""
+    """`hits`: (time, frame). Each hit is paired with the first landing after it.
+
+    The hitter usually follows from where the ball lands (a far-half landing was hit by
+    the near player). Net balls break that, so two checks turn a landing into a net
+    ball: it implies an impossible speed while its ray crosses the net plane below the
+    tape, or it lands short on the hitter's own side (hitter known from alternation).
+    """
     hits = sorted(hits)
-    bounces = sorted(bounces)
+    landings = sorted(landings, key=lambda b: b.t)
     hit_times = [t for t, _ in hits]
     out: list[ShotSpeed] = []
     for i, (ht, hf) in enumerate(hits):
         next_hit = hit_times[i + 1] if i + 1 < len(hit_times) else math.inf
         landing = next(
-            (b for b in bounces if ht + min_flight_s <= b[0] <= min(ht + max_flight_s, next_hit)),
+            (b for b in landings if ht + min_flight_s <= b.t <= min(ht + max_flight_s, next_hit)),
             None,
         )
         if landing is None:
             continue
-        bt, bx, by = landing
-        hitter: Literal["near", "far"] = "near" if by > 0 else "far"
-        plane_y = (LENGTH / 2 + behind_baseline_m) * (-1 if hitter == "near" else 1)
+        prev = out[-1] if out else None
+        alternated: Hitter | None = None
+        if prev is not None and ht - prev.hit_t <= ALTERNATION_GAP_S:
+            alternated = "far" if prev.hitter == "near" else "near"
 
-        hit_point = None
-        px = ball_pixel_at(xy, hf)
-        if px is not None:
-            p = camera.point_on_plane_y(px[0], px[1], plane_y)
-            if p is not None and 0.0 < p[2] < 4.0 and abs(p[0]) < 10:
-                hit_point = p
-        from_ball = hit_point is not None
-        if hit_point is None:
-            hit_point = np.array([bx, plane_y, CONTACT_HEIGHT_M])
+        hitter: Hitter = "near" if landing.court_y > 0 else "far"
+        target = np.array([landing.court_x, landing.court_y, 0.0])
+        result: Result = "in" if in_singles_court(landing.court_x, landing.court_y) else "out"
 
-        distance = float(np.linalg.norm(hit_point - np.array([bx, by, 0.0])))
-        flight = bt - ht
+        short_on_own_side = (
+            alternated is not None
+            and _own_side(alternated, landing.court_y)
+            and abs(landing.court_y) <= SHORT_OF_NET_M
+        )
+        if short_on_own_side:
+            assert alternated is not None
+            hitter, result = alternated, "net"
+            target = np.array([landing.court_x, 0.0, NET_HEIGHT_M / 2])
+
+        hit_point, from_ball = _hit_point(camera, xy, hf, hitter, landing, behind_baseline_m)
+        flight = landing.t - ht
+        if result != "net" and _kmh(hit_point, target, flight) > IMPLAUSIBLE_KMH:
+            at_net = camera.point_on_plane_y(landing.img_x, landing.img_y, 0.0)
+            if at_net is not None and 0.0 <= at_net[2] <= NET_HEIGHT_M and abs(at_net[0]) < 6.4:
+                result, target = "net", at_net
+
+        distance = float(np.linalg.norm(hit_point - target))
         out.append(
             ShotSpeed(
                 hit_t=round(ht, 3),
-                bounce_t=round(bt, 3),
+                bounce_t=round(landing.t, 3),
                 hitter=hitter,
                 hit_x=round(float(hit_point[0]), 2),
                 hit_y=round(float(hit_point[1]), 2),
                 hit_z=round(float(hit_point[2]), 2),
-                bounce_x=round(bx, 2),
-                bounce_y=round(by, 2),
+                bounce_x=round(float(target[0]), 2),
+                bounce_y=round(float(target[1]), 2),
                 distance_m=round(distance, 2),
                 flight_s=round(flight, 3),
                 avg_kmh=round(distance / flight * 3.6, 1),
                 speed_kmh=round(launch_speed(distance, flight) * 3.6, 1),
                 hit_from_ball=from_ball,
+                result=result,
             )
         )
     return out
+
+
+def _own_side(hitter: Hitter, court_y: float) -> bool:
+    return court_y < 0 if hitter == "near" else court_y > 0
+
+
+def _kmh(a: np.ndarray, b: np.ndarray, flight_s: float) -> float:
+    return launch_speed(float(np.linalg.norm(a - b)), flight_s) * 3.6
+
+
+def _hit_point(
+    camera: Camera, xy: np.ndarray, frame: int, hitter: Hitter, landing: Landing, behind_m: float
+) -> tuple[np.ndarray, bool]:
+    plane_y = (LENGTH / 2 + behind_m) * (-1 if hitter == "near" else 1)
+    px = ball_pixel_at(xy, frame)
+    if px is not None:
+        p = camera.point_on_plane_y(px[0], px[1], plane_y)
+        if p is not None and 0.0 < p[2] < 4.0 and abs(p[0]) < 10:
+            return p, True
+    return np.array([landing.court_x, plane_y, CONTACT_HEIGHT_M]), False

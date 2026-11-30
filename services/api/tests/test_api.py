@@ -106,3 +106,14 @@ def test_unfinished_sessions_resume_on_restart(tmp_path: Path) -> None:
         client.app.state.worker.wait_idle()  # type: ignore[attr-defined]
         assert client.get(f"/api/sessions/{s.id}").json()["status"] == "done"
     assert len(runner.calls) == 1
+
+
+def test_reanalyze_requeues(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    with make_client(tmp_path, runner) as client:
+        sid = upload(client).json()["id"]
+        client.app.state.worker.wait_idle()  # type: ignore[attr-defined]
+        assert client.post(f"/api/sessions/{sid}/reanalyze").status_code == 202
+        client.app.state.worker.wait_idle()  # type: ignore[attr-defined]
+        assert client.get(f"/api/sessions/{sid}").json()["status"] == "done"
+    assert len(runner.calls) == 2

@@ -1,6 +1,6 @@
 import type { Bounce } from "@/lib/api";
 import { COURT_LINES, courtToBox } from "@/lib/court";
-import { PLAYER_COLOR, hitterOfBounce } from "@/lib/stats";
+import { speedColor } from "@/lib/stats";
 
 /** Static top-down bounce map for the whole session. */
 export default function CourtMap({ bounces, onSelect }: { bounces: Bounce[]; onSelect?: (t: number) => void }) {
@@ -20,20 +20,23 @@ export default function CourtMap({ bounces, onSelect }: { bounces: Bounce[]; onS
       })()}
       {bounces.map((b) => {
         const [x, y] = courtToBox(b.court_x, b.court_y, box);
-        const color = PLAYER_COLOR[hitterOfBounce(b.half)];
+        const color = speedColor(b.speed_kmh);
         return (
           <circle
             key={`${b.frame}-${b.court_x}`}
             cx={x}
             cy={y}
             r={4}
-            fill={b.in_singles ? color : "none"}
+            fill={b.result === "in" ? color : "none"}
             stroke={color}
             strokeWidth={1.5}
             className={onSelect ? "cursor-pointer" : undefined}
             onClick={onSelect ? () => onSelect(Math.max(0, b.t - 2)) : undefined}
           >
-            <title>{`${b.in_singles ? "In" : "Out"} at ${b.t.toFixed(1)}s`}</title>
+            <title>
+              {`${b.result === "net" ? "Net" : b.result === "in" ? "In" : "Out"} at ${b.t.toFixed(1)}s` +
+                (b.speed_kmh != null ? ` · ${Math.round(b.speed_kmh)} km/h` : "")}
+            </title>
           </circle>
         );
       })}

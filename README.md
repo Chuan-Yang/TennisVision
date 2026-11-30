@@ -61,7 +61,7 @@ Writes `rallies.mp4` (dead time cut: rallies only, with sound) and `highlights.m
 
 Ball detection defaults to [WASB](https://github.com/nttcom/WASB-SBDT) (MIT, NTT), tennis-trained weights: download the "WASB (Ours) / Tennis" checkpoint from their [MODEL_ZOO](https://github.com/nttcom/WASB-SBDT/blob/main/MODEL_ZOO.md) to `data/models/wasb/wasb_tennis_best.pth.tar`. `--detector tracknetv3` uses [TrackNetV3](https://github.com/qaz812345/TrackNetV3) (MIT, badminton-trained; checkpoint at `data/models/tracknetv3/ckpts/TrackNet_best.pt`). Checkpoints load with `weights_only=True`.
 
-Only the first bounce of each shot is reported (the landing spot, as SwingVision plots it).
+Only the first bounce of each shot is reported (the landing spot, as SwingVision plots it). Net balls are recorded on the net line: a landing that implies an impossible speed while its ray crosses the net below the tape, a short ball on the hitter's own side, or a rally-ending hit with no landing. In the web viewer, ball marks are colored by shot speed: white under 30 km/h, green 30–70, orange over 70, gray when no speed is known.
 
 Hits come from the audio track when the video has one (`audio.py`): sharp, loud, low-pitched onsets ("pock"), with the audio/video delay estimated automatically. Audio hits also relabel ambiguous video kinks and trigger a second, more sensitive bounce search between consecutive hits. On the reference session: 30/42 hits found at 86% precision (video alone: 13/42).
 

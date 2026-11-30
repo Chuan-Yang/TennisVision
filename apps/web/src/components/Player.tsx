@@ -4,7 +4,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 
 import type { Analysis } from "@/lib/api";
 import { COURT_LINES, courtToBox } from "@/lib/court";
-import { PLAYER_COLOR, PLAYER_LABEL, hitterOfBounce } from "@/lib/stats";
+import { PLAYER_COLOR, PLAYER_LABEL, speedColor } from "@/lib/stats";
 
 export interface Overlays {
   minimap: boolean;
@@ -138,11 +138,11 @@ function drawOverlays(ctx: CanvasRenderingContext2D, box: Box, t: number, a: Ana
     for (const b of a.bounces) {
       if (b.t > t) break;
       const [x, y] = courtToBox(b.court_x, b.court_y, court);
-      const color = PLAYER_COLOR[hitterOfBounce(b.half)];
+      const color = speedColor(b.speed_kmh);
       const fresh = t - b.t < FRESH_BOUNCE_S;
       ctx.beginPath();
       ctx.arc(x, y, fresh ? r * 1.8 : r, 0, Math.PI * 2);
-      if (b.in_singles) {
+      if (b.result === "in") {
         ctx.fillStyle = color;
         ctx.fill();
       } else {

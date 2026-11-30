@@ -6,7 +6,15 @@ import { useEffect, useRef, useState } from "react";
 import CourtMap from "@/components/CourtMap";
 import Player, { type Overlays, type PlayerHandle } from "@/components/Player";
 import { fileUrl, getAnalysis, getSession, videoUrl, type Analysis, type Session } from "@/lib/api";
-import { PLAYER_COLOR, PLAYER_LABEL, formatTime, playerStats, type Player as P } from "@/lib/stats";
+import {
+  NO_SPEED_COLOR,
+  PLAYER_COLOR,
+  PLAYER_LABEL,
+  SPEED_BANDS,
+  formatTime,
+  playerStats,
+  type Player as P,
+} from "@/lib/stats";
 
 export default function SessionView({ id }: { id: string }) {
   const [session, setSession] = useState<Session | null>(null);
@@ -116,8 +124,10 @@ export default function SessionView({ id }: { id: string }) {
             <div className="rounded-xl border border-line bg-panel p-4">
               <h3 className="mb-3 text-sm font-semibold">Where shots landed</h3>
               <CourtMap bounces={analysis.bounces} onSelect={(t) => player.current?.seek(t)} />
+              <SpeedLegend />
               <p className="mt-2 text-xs text-muted">
-                Filled = in, ring = out. Far half shows the near player&apos;s shots. Click a dot to watch it.
+                Filled = in, ring = out or net (net balls sit on the net line). Far half shows the near
+                player&apos;s shots. Click a mark to watch it.
               </p>
             </div>
           </aside>
@@ -138,10 +148,25 @@ function PlayerCard({ player, analysis }: { player: P; analysis: Analysis }) {
       <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
         <Stat label="Avg km/h" value={s.avgKmh ?? "–"} />
         <Stat label="Max km/h" value={s.maxKmh ?? "–"} />
-        <Stat label="In / out" value={`${s.bouncesIn}/${s.bouncesOut}`} />
+        <Stat label="In / out / net" value={`${s.bouncesIn}/${s.bouncesOut}/${s.nets}`} />
       </dl>
       <p className="mt-2 text-xs text-muted">Speed from {s.shotsWithSpeed} tracked shots.</p>
     </div>
+  );
+}
+
+function SpeedLegend() {
+  return (
+    <ul className="mt-3 flex flex-wrap justify-center gap-x-3 gap-y-1 text-xs text-muted">
+      {[...SPEED_BANDS.map((b) => [b.color, b.label] as const), [NO_SPEED_COLOR, "no speed"] as const].map(
+        ([color, label]) => (
+          <li key={label} className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full border border-line" style={{ background: color }} />
+            {label}
+          </li>
+        ),
+      )}
+    </ul>
   );
 }
 

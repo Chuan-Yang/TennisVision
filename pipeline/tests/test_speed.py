@@ -8,7 +8,7 @@ import pytest
 
 from tennisvision.calibration import CourtCalibration
 from tennisvision.camera import Camera, camera_from_calibration
-from tennisvision.speed import launch_speed, shot_speeds
+from tennisvision.speed import Landing, launch_speed, shot_speeds
 
 
 def true_camera() -> Camera:
@@ -56,6 +56,11 @@ def test_launch_speed_drag_model() -> None:
     assert math.log1p(0.01 * v0 * 1.0) / 0.01 == pytest.approx(20.0)
 
 
+def landing(cam: Camera, t: float, x: float, y: float, z: float = 0.0) -> Landing:
+    px, py = cam.project(np.array([[x, y, z]]))[0]
+    return Landing(t, x, y, float(px), float(py))
+
+
 def test_shot_speeds_pairs_hits_with_next_bounce() -> None:
     cam = true_camera()
     hit_point = np.array([0.0, -11.885, 1.0])
@@ -63,7 +68,7 @@ def test_shot_speeds_pairs_hits_with_next_bounce() -> None:
     xy = np.full((200, 2), np.nan)
     xy[30] = (px, py)
     hits = [(1.0, 30), (2.6, 78), (5.0, 150)]
-    bounces = [(2.0, 0.0, 8.0), (3.5, 1.0, -6.0)]
+    bounces = [landing(cam, 2.0, 0.0, 8.0), landing(cam, 3.5, 1.0, -6.0)]
     shots = shot_speeds(hits, bounces, xy, cam)
     assert [(s.hit_t, s.bounce_t, s.hitter) for s in shots] == [
         (1.0, 2.0, "near"),
@@ -74,3 +79,26 @@ def test_shot_speeds_pairs_hits_with_next_bounce() -> None:
     assert (first.hit_x, first.hit_y, first.hit_z) == pytest.approx((0.0, -11.885, 1.0), abs=0.05)
     assert first.distance_m == pytest.approx(math.dist((0, -11.885, 1.0), (0, 8.0, 0)), abs=0.1)
     assert first.speed_kmh > first.avg_kmh
+
+
+def test_impossibly_fast_landing_is_a_net_ball() -> None:
+    cam = true_camera()
+    xy = np.full((200, 2), np.nan)
+    at_net = np.array([0.5, 0.0, 0.6])
+    px, py = cam.project(at_net[None])[0]
+    gx, gy = cam.point_on_plane_z(px, py, 0.0)[:2]  # what the ground projection would say
+    (shot,) = shot_speeds([(1.0, 30)], [Landing(1.45, float(gx), float(gy), px, py)], xy, cam)
+    assert shot.result == "net"
+    assert (shot.bounce_x, shot.bounce_y) == pytest.approx((0.5, 0.0), abs=0.05)
+    assert shot.speed_kmh < 120
+
+
+def test_short_ball_on_own_side_after_alternation_is_a_net_ball() -> None:
+    cam = true_camera()
+    xy = np.full((300, 2), np.nan)
+    hits = [(1.0, 30), (2.6, 78)]
+    landings = [landing(cam, 2.0, 0.0, 8.0), landing(cam, 3.3, 1.0, 2.5)]
+    first, second = shot_speeds(hits, landings, xy, cam)
+    assert (first.hitter, first.result) == ("near", "in")
+    assert (second.hitter, second.result) == ("far", "net")
+    assert second.bounce_y == 0.0

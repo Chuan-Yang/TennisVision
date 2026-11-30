@@ -111,6 +111,15 @@ def create_app(settings: Settings | None = None, runner: Runner | None = None) -
             raise HTTPException(409, "session is being analyzed")
         store.delete(session_id)
 
+    @app.post("/api/sessions/{session_id}/reanalyze", status_code=202)
+    def reanalyze(session_id: str) -> dict[str, object]:
+        s = get_session(session_id)
+        if s.status in ("queued", "processing"):
+            raise HTTPException(409, "already queued")
+        store.update(session_id, status="queued", stage="", progress=0.0, error=None)
+        worker.submit(s)
+        return get_session(session_id).as_dict()
+
     @app.get("/api/sessions/{session_id}/analysis")
     def read_analysis(session_id: str) -> dict[str, object]:
         get_session(session_id)

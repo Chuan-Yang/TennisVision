@@ -20,6 +20,8 @@ export interface Bounce {
   court_y: number;
   half: "near" | "far";
   in_singles: boolean;
+  result: "in" | "out" | "net";
+  speed_kmh: number | null;
 }
 
 export interface Hit {
