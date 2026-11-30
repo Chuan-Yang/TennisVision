@@ -34,12 +34,8 @@ mise exec -- uv run --project pipeline tv analyze <video> [--swingvision data/la
 
 Writes `data/analysis/<stem>/`: `court.json` + `court_overlay.jpg` (automatic court calibration), `ball_xy.npy`, `analysis.json` (bounces in court meters, hits), `bounces.png` (bounce map), and `predictions.labels.json` (open with `tv label <video> --labels ...` to correct).
 
-Ball detection uses [TrackNetV3](https://github.com/qaz812345/TrackNetV3) (MIT, code and checkpoints). Download their checkpoint zip from the README's Google Drive link and unzip so that `data/models/tracknetv3/ckpts/TrackNet_best.pt` exists. Checkpoints load with `weights_only=True`. The pretrained model is badminton-trained: near-court tennis bounces work, far-court ones are mostly missed until fine-tuned.
+Ball detection defaults to [WASB](https://github.com/nttcom/WASB-SBDT) (MIT, NTT), tennis-trained weights: download the "WASB (Ours) / Tennis" checkpoint from their [MODEL_ZOO](https://github.com/nttcom/WASB-SBDT/blob/main/MODEL_ZOO.md) to `data/models/wasb/wasb_tennis_best.pth.tar`. `--detector tracknetv3` uses [TrackNetV3](https://github.com/qaz812345/TrackNetV3) (MIT, badminton-trained; checkpoint at `data/models/tracknetv3/ckpts/TrackNet_best.pt`). Checkpoints load with `weights_only=True`.
 
-## Tests
+Only the first bounce of each shot is reported (the landing spot, as SwingVision plots it).
 
-```bash
-cd pipeline
-mise exec -- uv run pytest
-mise exec -- uv run ruff check . && mise exec -- uv run ruff format --check .
-```
+Reference clip vs SwingVision (WASB): 17/17 of our bounces match theirs; we find 17 of their 42 (near half 11/20, far half 6/22). Most misses are frames where the ball is lost; the low camera squeezes the far half into ~25 px.

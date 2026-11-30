@@ -20,7 +20,7 @@ from tennisvision.calibration import (
     region_of_interest,
     video_backgrounds,
 )
-from tennisvision.court import in_singles_court
+from tennisvision.court import DOUBLES_WIDTH, LENGTH, in_singles_court
 from tennisvision.events import BallEvent, clean_track, detect_events
 from tennisvision.frames import FrameCache
 from tennisvision.labels import BallPoint, Event, LabelSet
@@ -96,6 +96,38 @@ def run(
     return analysis
 
 
+def plausible_bounce(
+    court_x: float, court_y: float, *, side_m: float = 2.5, near_m: float = 2.5, far_m: float = 8.0
+) -> bool:
+    """A bounce is on the ground, so it must project onto our court (plus margin). Kinks
+    in the air (far-side hits) or on a neighboring court project far outside it. The far
+    margin is wide because the far half is compressed into a few pixels, where a pixel of
+    error is meters on court."""
+    half_w, half_l = DOUBLES_WIDTH / 2, LENGTH / 2
+    return abs(court_x) <= half_w + side_m and -half_l - near_m <= court_y <= half_l + far_m
+
+
+def first_bounces_only(
+    bounces: list[Bounce], hits: list[Hit], *, max_gap_s: float = 1.5
+) -> list[Bounce]:
+    """Keep each shot's landing spot; drop the ball's later bounces.
+
+    A bounce is a follow-up when the previous kept bounce is on the same half, less than
+    `max_gap_s` earlier, with no detected hit in between. A rally alternates halves, so a
+    missed hit still leaves the next shot's bounce on the other half.
+    """
+    hit_times = sorted(h.t for h in hits)
+    kept: list[Bounce] = []
+    for b in sorted(bounces, key=lambda b: b.t):
+        if kept:
+            prev = kept[-1]
+            hit_between = any(prev.t < t < b.t for t in hit_times)
+            if b.half == prev.half and b.t - prev.t < max_gap_s and not hit_between:
+                continue
+        kept.append(b)
+    return kept
+
+
 def build_analysis(
     cache: FrameCache, calib: CourtCalibration, xy: np.ndarray, events: list[BallEvent]
 ) -> Analysis:
@@ -106,6 +138,8 @@ def build_analysis(
             hits.append(Hit(e.frame, round(ts[e.frame], 3), round(e.x, 1), round(e.y, 1)))
             continue
         cx, cy = (float(v) for v in calib.to_court(np.array([[e.x, e.y]]))[0])
+        if not plausible_bounce(cx, cy):
+            continue
         bounces.append(
             Bounce(
                 frame=e.frame,
@@ -118,6 +152,7 @@ def build_analysis(
                 in_singles=in_singles_court(cx, cy),
             )
         )
+    bounces = first_bounces_only(bounces, hits)
     return Analysis(
         video_id=cache.index.video_id,
         calibration_residual_px=calib.residual_px,

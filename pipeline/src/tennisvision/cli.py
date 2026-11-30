@@ -4,13 +4,15 @@ import json
 import logging
 import os
 import webbrowser
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
+import numpy as np
 import typer
 
 from tennisvision.evaluate import evaluate_ball, evaluate_events, evaluate_rallies
-from tennisvision.frames import extract_frames
+from tennisvision.frames import FrameCache, extract_frames
 from tennisvision.labels import LabelError, load_labels
 from tennisvision.video import probe
 
@@ -92,33 +94,51 @@ def label(
     uvicorn.run(api, host=host, port=port, log_level="warning")
 
 
-DEFAULT_TRACKNET = Path("data/models/tracknetv3/ckpts/TrackNet_best.pt")
+DEFAULT_WEIGHTS = {
+    "wasb": Path("data/models/wasb/wasb_tennis_best.pth.tar"),
+    "tracknetv3": Path("data/models/tracknetv3/ckpts/TrackNet_best.pt"),
+}
+
+
+class Detector(StrEnum):
+    wasb = "wasb"
+    tracknetv3 = "tracknetv3"
 
 
 @app.command()
 def analyze(
     video: VideoArg,
-    weights: Annotated[Path, typer.Option(help="TrackNetV3 checkpoint")] = DEFAULT_TRACKNET,
+    detector: Annotated[Detector, typer.Option(help="Ball detector")] = Detector.wasb,
+    weights: Annotated[Path | None, typer.Option(help="Detector checkpoint")] = None,
     swingvision: Annotated[
         Path | None, typer.Option(help="SwingVision extraction JSON to compare against")
     ] = None,
 ) -> None:
     """Court calibration, ball tracking, and bounce map for a video."""
     from tennisvision.analyze import compare_with_swingvision, run
-    from tennisvision.tracknet import detect_ball, load_tracknet
 
+    weights = weights or DEFAULT_WEIGHTS[detector.value]
     if not weights.exists():
-        typer.echo(f"error: TrackNet weights not found at {weights}", err=True)
+        typer.echo(f"error: {detector.value} weights not found at {weights}", err=True)
         raise typer.Exit(1)
+    if detector is Detector.wasb:
+        from tennisvision import wasb
+
+        wnet = wasb.load_wasb(weights)
+
+        def detect(c: FrameCache, _bg: np.ndarray) -> np.ndarray:
+            return wasb.detect_ball(c, wnet)
+    else:
+        from tennisvision import tracknet
+
+        tnet = tracknet.load_tracknet(weights)
+
+        def detect(c: FrameCache, bg: np.ndarray) -> np.ndarray:
+            return tracknet.detect_ball(c, tnet, bg)
+
     cache = extract_frames(video, data_dir() / "cache")
-    net = load_tracknet(weights)
-    out_dir = data_dir() / "analysis" / video.stem
-    result = run(
-        cache,
-        lambda c, bg: detect_ball(c, net, bg),
-        out_dir,
-        progress=lambda s: typer.echo(f"  {s}..."),
-    )
+    out_dir = data_dir() / "analysis" / video.stem / detector.value
+    result = run(cache, detect, out_dir, progress=lambda s: typer.echo(f"  {s}..."))
     near = sum(b.half == "near" for b in result.bounces)
     typer.echo(
         f"ball in {result.ball_frames}/{result.frame_count} frames; "
