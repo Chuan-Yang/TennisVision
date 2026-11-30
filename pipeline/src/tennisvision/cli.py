@@ -152,6 +152,34 @@ def analyze(
         typer.echo("vs SwingVision: " + json.dumps(cmp))
 
 
+@app.command()
+def export(
+    video: VideoArg,
+    detector: Annotated[Detector, typer.Option(help="Which analysis to use")] = Detector.wasb,
+    highlights: Annotated[int, typer.Option(help="Rallies in the highlight reel")] = 3,
+) -> None:
+    """Write the dead-time-cut video (rallies only) and a highlight reel."""
+    from tennisvision.rallies import Rally, export_segments, highlight_rallies
+
+    out_dir = data_dir() / "analysis" / video.stem / detector.value
+    analysis_path = out_dir / "analysis.json"
+    if not analysis_path.exists():
+        typer.echo(f"error: run `tv analyze {video}` first ({analysis_path} missing)", err=True)
+        raise typer.Exit(1)
+    rallies = [Rally(**r) for r in json.loads(analysis_path.read_text())["rallies"]]
+    if not rallies:
+        typer.echo("error: no rallies found", err=True)
+        raise typer.Exit(1)
+    kept = sum(r.duration_s for r in rallies)
+    typer.echo(f"{len(rallies)} rallies, {kept:.1f}s of play")
+    targets = [("rallies.mp4", rallies), ("highlights.mp4", highlight_rallies(rallies, highlights))]
+    for name, chosen in targets:
+        path = out_dir / name
+        typer.echo(f"  writing {path} ({len(chosen)} rallies)...")
+        export_segments(video, [(r.start_t, r.end_t) for r in chosen], path)
+    typer.echo(f"-> {out_dir}")
+
+
 @app.command("swingvision")
 def swingvision_cmd(
     swingvision_video: VideoArg,

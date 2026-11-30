@@ -7,7 +7,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import cv2
@@ -26,6 +26,7 @@ from tennisvision.court import DOUBLES_WIDTH, LENGTH, in_singles_court
 from tennisvision.events import BallEvent, clean_track, detect_events
 from tennisvision.frames import FrameCache
 from tennisvision.labels import BallPoint, Event, LabelSet
+from tennisvision.rallies import Rally, segment_rallies
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ class Analysis:
     bounces: list[Bounce]
     hits: list[Hit]
     audio_av_offset_s: float | None = None
+    rallies: list[Rally] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -107,12 +109,21 @@ def run(
             )
     analysis = build_analysis(cache, calib, xy, events, audio_hits)
     analysis.audio_av_offset_s = None if av_offset is None else round(av_offset, 3)
+    analysis.rallies = rallies_for(analysis, cache.index.timestamps)
     (out_dir / "analysis.json").write_text(json.dumps(analysis.as_dict(), indent=2))
     (out_dir / "predictions.labels.json").write_text(
         to_labelset(cache, xy, events).model_dump_json(indent=2, exclude_none=True)
     )
     cv2.imwrite(str(out_dir / "bounces.png"), draw_bounce_map(analysis.bounces))
     return analysis
+
+
+def rallies_for(analysis: Analysis, timestamps: list[float]) -> list[Rally]:
+    return segment_rallies(
+        [h.t for h in analysis.hits],
+        [b.t for b in analysis.bounces],
+        video_end_t=float(timestamps[-1]),
+    )
 
 
 def plausible_bounce(
@@ -316,6 +327,7 @@ def compare_with_swingvision(
     ]
     sv_net = sum(1 for s in shots if s.get("bounce") and s["bounce"].get("result") == "net")
     sv_hits = [s["hit_orig_frame"] for s in shots if s.get("hit_orig_frame") is not None]
+    sv_hit_t = [s["hit_t"] for s in shots if s.get("hit_t") is not None]
 
     def match(pred: list[int], truth: list[int]) -> list[tuple[int, int]]:
         pairs = sorted(
@@ -351,7 +363,16 @@ def compare_with_swingvision(
         matched = sum(1 for _, ti in b_pairs if (sv_bounces[ti]["court_y"] > 0) == (half == "far"))
         return {"swingvision": len(truth), "matched": matched}
 
+    sv_rallies = segment_rallies(
+        [float(t) for t in sv_hit_t],
+        [float(b["t"]) for b in sv_bounces],
+        video_end_t=float("inf"),
+    )
     return {
+        "rallies_ours": len(analysis.rallies),
+        "rallies_swingvision": len(sv_rallies),
+        "rally_shots_ours": [r.shots for r in analysis.rallies],
+        "rally_shots_swingvision": [r.shots for r in sv_rallies],
         "bounces_ours": len(analysis.bounces),
         "bounces_swingvision": len(sv_bounces),
         "net_balls_swingvision_excluded": sv_net,

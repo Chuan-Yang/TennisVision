@@ -26,13 +26,21 @@ mise exec -- uv run --project pipeline tv swingvision <swingvision.mp4> <origina
 
 Videos, frame caches, and labels live in `data/` (gitignored). Override with `TV_DATA_DIR`.
 
-## Analysis (M1: court + ball + bounces)
+## Analysis (court, ball, bounces, hits, rallies)
 
 ```bash
 mise exec -- uv run --project pipeline tv analyze <video> [--swingvision data/labels/<stem>.swingvision.json]
 ```
 
 Writes `data/analysis/<stem>/`: `court.json` + `court_overlay.jpg` (automatic court calibration), `ball_xy.npy`, `analysis.json` (bounces in court meters, hits), `bounces.png` (bounce map), and `predictions.labels.json` (open with `tv label <video> --labels ...` to correct).
+
+Rallies (`rallies.py`): hits and bounces grouped into rallies, split by silences longer than 3.3 s. Rally length (`shots`) uses the session's shot tempo so missed detections do not shorten it. On the reference session: 6 rallies, matching SwingVision's 6.
+
+```bash
+mise exec -- uv run --project pipeline tv export <video>   # after tv analyze
+```
+
+Writes `rallies.mp4` (dead time cut: rallies only, with sound) and `highlights.mp4` (the 3 longest rallies) next to the analysis. The reference session goes from 107.5 s to 76.4 s.
 
 Ball detection defaults to [WASB](https://github.com/nttcom/WASB-SBDT) (MIT, NTT), tennis-trained weights: download the "WASB (Ours) / Tennis" checkpoint from their [MODEL_ZOO](https://github.com/nttcom/WASB-SBDT/blob/main/MODEL_ZOO.md) to `data/models/wasb/wasb_tennis_best.pth.tar`. `--detector tracknetv3` uses [TrackNetV3](https://github.com/qaz812345/TrackNetV3) (MIT, badminton-trained; checkpoint at `data/models/tracknetv3/ckpts/TrackNet_best.pt`). Checkpoints load with `weights_only=True`.
 

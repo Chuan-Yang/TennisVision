@@ -76,9 +76,21 @@ def test_compare_with_swingvision() -> None:
     )
     sv = {
         "shots": [
-            {"hit_orig_frame": 4, "bounce": {"orig_frame": 12, "court_x": 0, "court_y": -6}},
-            {"hit_orig_frame": 40, "bounce": {"orig_frame": 52, "court_x": 1, "court_y": 9}},
-            {"hit_orig_frame": 60, "bounce": {"orig_frame": 70, "court_x": 2, "court_y": 7}},
+            {
+                "hit_orig_frame": 4,
+                "hit_t": 0.13,
+                "bounce": {"orig_frame": 12, "t": 0.4, "court_x": 0, "court_y": -6},
+            },
+            {
+                "hit_orig_frame": 40,
+                "hit_t": 1.33,
+                "bounce": {"orig_frame": 52, "t": 1.73, "court_x": 1, "court_y": 9},
+            },
+            {
+                "hit_orig_frame": 60,
+                "hit_t": 2.0,
+                "bounce": {"orig_frame": 70, "t": 2.33, "court_x": 2, "court_y": 7},
+            },
         ]
     }
     cmp = compare_with_swingvision(analysis, sv)
@@ -87,6 +99,8 @@ def test_compare_with_swingvision() -> None:
     assert cmp["near_half"] == {"swingvision": 1, "matched": 1}
     assert cmp["far_half"] == {"swingvision": 2, "matched": 1}
     assert cmp["hits_matched"] == 1
+    assert cmp["rallies_swingvision"] == 1
+    assert cmp["rally_shots_swingvision"] == [3]
 
 
 def test_draw_bounce_map() -> None:
@@ -146,3 +160,29 @@ def test_second_hit_in_a_row_becomes_bounce() -> None:
         BallEvent("hit", 200, 0, 0, 3.0, 1.2),
     ]
     assert [e.kind for e in _fix_double_hits(evs)] == ["hit", "bounce", "hit", "hit"]
+
+
+def test_segment_rallies_and_tempo_length() -> None:
+    from tennisvision.rallies import highlight_rallies, segment_rallies
+
+    hits = [2.0, 3.9, 5.8, 7.7, 20.0, 21.9]
+    bounces = [2.9, 4.8, 6.7, 8.6, 30.0, 40.5, 41.0]
+    rallies = segment_rallies(hits, bounces, video_end_t=60.0)
+    assert [(r.first_event_t, r.last_event_t) for r in rallies] == [
+        (2.0, 8.6),
+        (20.0, 21.9),
+        (40.5, 41.0),
+    ]
+    first = rallies[0]
+    assert (first.hits, first.bounces, first.shots) == (4, 4, 4)
+    assert first.start_t == pytest.approx(0.5) and first.end_t == pytest.approx(10.1)
+    assert rallies[2].shots == 2
+    assert [r.index for r in highlight_rallies(rallies, 2)] == [0, 1]
+
+
+def test_rally_gap_rule_splits_on_silence() -> None:
+    from tennisvision.rallies import segment_rallies
+
+    rallies = segment_rallies([1.0, 2.9, 7.0, 8.9], [], video_end_t=20.0)
+    assert len(rallies) == 2
+    assert rallies[0].end_t <= rallies[1].start_t
