@@ -1,4 +1,4 @@
-# TennisVision — Architecture Plan (draft v0.2, 2026-11-29)
+# TennisVision — Architecture Plan (draft v0.3, 2026-11-29)
 
 Tennis-only, single-camera video analysis **web app**. Upload a recorded session → get shot speeds, bounce map, rally stats, trimmed video, and a written debrief.
 
@@ -11,6 +11,9 @@ Tennis-only, single-camera video analysis **web app**. Upload a recorded session
 | Mode | **Practice / rally mode first.** Match mode (serves, scoring) deferred to post-v1 |
 | Speed ground truth | No radar → validate via slow-mo side camera + SwingVision comparison (see Evaluation) |
 | Processing | Offline, after upload (not live) |
+| Video storage | **User owns the video** (local file or Google Drive). We hold it only temporarily for processing (auto-delete ≤ 24 h). We store results only. |
+| Compute | Self-hosted worker on own Mac first ($0); serverless GPU optional later |
+| Cost target | $0 during development, ~$0–10/month hosted for personal use |
 | Repo | Private GitHub repo under personal account |
 
 ## Goals
@@ -36,42 +39,67 @@ Non-goals (v1): live/real-time, doubles, spin measurement, line-call challenges,
 
 ```mermaid
 flowchart LR
+  subgraph User-owned
+    LF[Local video file]
+    GD[(Google Drive)]
+  end
   subgraph Browser
     UI[Web UI<br/>Next.js]
   end
   subgraph Backend
     API[API<br/>FastAPI]
-    DB[(Postgres)]
+    DB[(Postgres<br/>results only)]
     Q[(Job queue<br/>Redis)]
   end
   subgraph Processing
-    W[GPU worker<br/>CV pipeline]
+    W[Worker<br/>CV pipeline<br/>own Mac or serverless GPU]
   end
-  OS[(Object storage<br/>videos, artifacts)]
+  TMP[(Temp storage<br/>R2, auto-delete ≤ 24 h)]
 
-  UI -- presigned upload --> OS
+  LF -- presigned upload --> TMP
+  GD -- worker fetches via Drive API --> W
   UI -- REST --> API
   API --> DB
   API -- enqueue job --> Q
   Q --> W
-  W -- read video / write outputs --> OS
+  TMP --> W
   W -- results + progress --> DB
-  UI -- stream video --> OS
+  W -- exports: trimmed / highlights --> GD
+  W -- exports: download link --> TMP
+  LF -. plays locally .-> UI
+  GD -. streams .-> UI
 ```
 
+### Storage model: user owns the video
+Videos are large (100 MB – several GB). We never keep them long-term.
+
+| Data | Where | Retention |
+|---|---|---|
+| Original video | User's device or Google Drive | user's choice |
+| Processing copy | Temp object storage (R2) | deleted after job, max 24 h (bucket lifecycle rule) |
+| Results (shots, bounces, rallies, stats) | Postgres | kept; KB per session |
+| Exports (trimmed, highlights, overlay) | Saved to user's Drive, or temp download link | temp copy deleted ≤ 24 h |
+
+**Video sources (`session.video_source`):**
+- `local` — user picks file in browser → multipart resumable upload to temp storage. For viewing, user re-opens same local file; app checks it matches by size + duration + content hash of first/last chunks (stored at upload).
+- `gdrive` — user signs in with Google, picks file via Google Picker. OAuth scope **`drive.file`** only (access limited to files user picks or app creates → non-sensitive scope, no paid security assessment). Worker downloads via Drive API directly; browser streams from Drive for viewing. Exports written back to a `TennisVision/` folder in user's Drive.
+- Later: Dropbox, OneDrive (same pattern). **iCloud not possible** (no public web API) → iPhone users upload from Files/Photos as `local`.
+
+**Trade-off:** if user deletes/moves original, session loses video playback (stats remain). Re-analysis needs the file again. UI shows "video unavailable — relink file".
+
 ### Flow
-1. User creates a session → API returns presigned URL → browser uploads video **directly to object storage** (multipart, resumable; files are 100 MB – several GB).
+1. User creates session, chooses source (local upload or Drive pick).
 2. API enqueues `analyze_session` job.
-3. GPU worker runs the CV pipeline, writes per-stage progress to DB.
-4. Results stored as structured rows (shots, bounces, rallies) + artifacts (trimmed video, highlight reel).
-5. UI shows the session viewer.
+3. Worker fetches video (temp storage or Drive), runs CV pipeline, writes per-stage progress to DB.
+4. Results stored as structured rows. Temp video deleted on success (lifecycle rule as backstop).
+5. UI shows session viewer, playing user's own video with overlays.
 
 ### Session viewer (key UX)
-- Video player with **overlays drawn client-side** (canvas over `<video>`) from shot JSON: minimap, shot card, rally counter. No re-encode needed to view; toggleable.
+- Video player with **overlays drawn client-side** (canvas over `<video>`) from shot JSON: minimap, shot card, rally counter. No re-encode, no server-hosted video needed to view; toggleable.
 - Interactive minimap: click a dot → seek to that shot. Filter by stroke, player, in/out.
 - Shot list + stats charts; debrief text with timestamp links.
 - **Correction tools**: fix stroke type, delete false shot, move bounce. Edits feed stats and become training labels.
-- Export: server-side burned-in overlay video (for sharing).
+- Export: server-side burned-in overlay video (for sharing) → user's Drive or temp download link.
 
 ## CV pipeline (worker)
 
@@ -113,12 +141,13 @@ Serve detection (pose + toss), fault logic, point winner, deterministic scoring 
 
 ```
 user        id, email, created_at
-session     id, user_id, title, recorded_at, video_key, fps, status, progress, homography, mode
+session     id, user_id, title, recorded_at, video_source (local|gdrive), video_ref (temp key or Drive file id),
+            video_fingerprint (size, duration, chunk hashes), fps, status, progress, homography, mode
 player      id, session_id, side_at_start (near|far), label
 rally       id, session_id, start_t, end_t, length, end_reason
 shot        id, rally_id, player_id, t_hit, stroke, speed_kmh, avg_speed_kmh, bounce_id, result (in|out|net), edited
 bounce      id, session_id, t, img_x, img_y, court_x_m, court_y_m, in_bounds
-artifact    id, session_id, kind (trimmed|highlights|overlay_export|debrief), key
+artifact    id, session_id, kind (trimmed|highlights|overlay_export|debrief), location (gdrive|temp), ref, expires_at
 job         id, session_id, stage, status, error, started_at, finished_at
 ```
 
@@ -130,12 +159,33 @@ job         id, session_id, stage, status, error, started_at, finished_at
 | API | FastAPI (Python) | same language as pipeline; shared models |
 | DB | Postgres | relational stats queries |
 | Queue | Redis + arq/RQ | simple job queue |
-| Object storage | S3-compatible (Cloudflare R2 / S3); MinIO locally | large videos, presigned uploads |
-| ML | PyTorch | MPS on Mac for dev, CUDA in cloud |
+| Temp storage | Cloudflare R2 (S3-compatible, no egress fees); MinIO locally | processing copies only, lifecycle auto-delete |
+| User storage | Google Drive API + Picker, `drive.file` scope | user owns videos |
+| ML | PyTorch | MPS on Mac, CUDA in cloud |
 | Video | PyAV + ffmpeg, OpenCV | |
-| GPU compute (prod) | Serverless GPU (Modal / RunPod style) | pay per job, no idle GPU cost |
+| Compute | **Self-hosted worker on own Mac** (pulls jobs from hosted queue); serverless GPU (Modal / RunPod style) optional later | $0 for personal use; pay-per-second only if needed |
 | Auth | Managed (e.g. Clerk, Supabase Auth) | don't build auth |
 | Local dev | docker-compose: Postgres, Redis, MinIO; worker on host for MPS | |
+
+Worker is the same code in both compute modes: it only needs queue + DB + storage credentials, and pulls jobs (no inbound connection to the Mac required).
+
+## Cost
+
+| Item | Dev (M0–M5) | Hosted personal use (M6+) |
+|---|---|---|
+| All libraries / frameworks | $0 (open source) | $0 |
+| Compute | $0 (own Mac) | $0 with self-hosted worker; serverless GPU pay-per-second if added (benchmark after M3) |
+| Temp storage | $0 (MinIO) | R2 free tier (~10 GB, verify current); near zero since videos auto-delete |
+| Postgres / Redis | $0 (Docker) | free tiers (Supabase/Neon, Upstash) |
+| Frontend hosting | — | Vercel Hobby free (non-commercial only) |
+| API hosting | — | ~$0–5/month (small container) |
+| Auth | — | free tier |
+| Google Drive API | — | free (`drive.file`, no security assessment) |
+| LLM debrief (Claude API) | cents per session | cents per session |
+| Domain | — | optional, ~$10–15/year |
+| GitHub private repo | $0 | $0 |
+
+Free-tier limits change; re-verify at M6. Commercializing changes the picture: Vercel Hobby disallows commercial use, YOLO AGPL needs a paid license or replacement.
 
 **License check needed**: Ultralytics YOLO is AGPL-3.0 — serving it in a web app counts as network use; fine while private/personal, blocker if commercialized. Check TrackNet / court-keypoint repo licenses before adopting weights.
 
@@ -179,9 +229,9 @@ Ground truth = hand-labeled clips (hits, bounces, rally boundaries).
 | M1 | Court calibration + ball detection + bounce detection | **#2** bounce map (CLI output) |
 | M2 | Players + hits + shot builder + slow-mo validation | **#1** speed, stroke |
 | M3 | Rally segmentation + highlights | **#6** rally length, **#5** dead-time cut |
-| M4 | Web app v1: upload, job queue, session viewer with client-side overlays, corrections | usable web app (local) |
-| M5 | Analytics + LLM debrief | **#3** |
-| M6 | Deploy: cloud storage, serverless GPU, auth | hosted private app |
+| M4 | Web app v1: local-file upload to temp storage, job queue, session viewer playing local file with client-side overlays, corrections | usable web app (local) |
+| M5 | Analytics + LLM debrief; Google Drive source + exports | **#3**, BYO storage |
+| M6 | Deploy: hosted API/DB/queue, R2 temp storage + lifecycle, auth, self-hosted Mac worker | hosted private app |
 | Later | Match mode: serve detection + scoring | **#4** |
 
 Pipeline first (M0–M3) via CLI — validates the hard CV parts before investing in web UI.
@@ -191,6 +241,9 @@ Pipeline first (M0–M3) via CLI — validates the hard CV parts before investin
 - **Far-side ball/player tiny** (≈20 px player in reference clip) → larger far-half errors. Mitigate: higher mount, 60 fps, 1080p+.
 - **30 fps phone video** → blur + coarse timing → speed error.
 - **Adjacent courts / net occlusion** → false detections; court mask via homography.
-- **Large uploads** → multipart resumable upload to storage, never through the API.
-- **GPU cost** → estimate per minute of video after M3 benchmarks.
+- **Large uploads** → multipart resumable upload to temp storage, never through the API.
+- **User deletes/moves original video** → playback lost, stats kept; "relink file" flow with fingerprint check.
+- **Drive streaming quirks** (large-file playback, quotas) → fall back to "open local copy" for viewing.
+- **Self-hosted worker offline** (Mac asleep) → jobs wait in queue; UI shows "queued"; serverless GPU as optional fallback.
+- **GPU cost** (if serverless) → estimate per minute of video after M3 benchmarks.
 - **Training data** → labeling time; UI corrections become labels over time.
