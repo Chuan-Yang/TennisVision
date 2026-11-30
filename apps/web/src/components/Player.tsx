@@ -1,0 +1,188 @@
+"use client";
+
+import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+
+import type { Analysis } from "@/lib/api";
+import { COURT_LINES, courtToBox } from "@/lib/court";
+import { PLAYER_COLOR, PLAYER_LABEL, hitterOfBounce } from "@/lib/stats";
+
+export interface Overlays {
+  minimap: boolean;
+  shotCard: boolean;
+  rally: boolean;
+}
+
+export interface PlayerHandle {
+  seek: (t: number) => void;
+}
+
+interface Props {
+  src: string;
+  analysis: Analysis;
+  overlays: Overlays;
+}
+
+const SHOT_CARD_S = 2.5;
+const FRESH_BOUNCE_S = 1.2;
+
+/** Video with overlays drawn on a canvas each frame from the analysis JSON. */
+const Player = forwardRef<PlayerHandle, Props>(function Player({ src, analysis, overlays }, ref) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlaysRef = useRef(overlays);
+  overlaysRef.current = overlays;
+
+  useImperativeHandle(ref, () => ({
+    seek: (t: number) => {
+      const v = videoRef.current;
+      if (!v) return;
+      v.currentTime = Math.max(0, t);
+      void v.play();
+    },
+  }));
+
+  useEffect(() => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) return;
+    let raf = 0;
+    let stopped = false;
+
+    const draw = () => {
+      if (stopped) return;
+      const rect = video.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, rect.width, rect.height);
+        const box = videoBox(video, rect.width, rect.height);
+        drawOverlays(ctx, box, video.currentTime, analysis, overlaysRef.current);
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(raf);
+    };
+  }, [analysis]);
+
+  return (
+    <div className="relative overflow-hidden rounded-xl bg-black">
+      <video ref={videoRef} src={src} controls playsInline className="block aspect-video w-full" />
+      <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+    </div>
+  );
+});
+
+export default Player;
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Where the picture sits inside the <video> element (object-fit: contain). */
+function videoBox(video: HTMLVideoElement, w: number, h: number): Box {
+  const vw = video.videoWidth || 16;
+  const vh = video.videoHeight || 9;
+  const scale = Math.min(w / vw, h / vh);
+  const bw = vw * scale;
+  const bh = vh * scale;
+  return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+function drawOverlays(ctx: CanvasRenderingContext2D, box: Box, t: number, a: Analysis, show: Overlays) {
+  const pad = Math.max(8, box.w * 0.012);
+  const mapW = Math.max(90, box.w * 0.11);
+  const mapH = mapW * 1.75;
+  const mapX = box.x + box.w - mapW - pad;
+  const mapY = box.y + pad;
+
+  if (show.minimap) {
+    ctx.fillStyle = "rgba(20,22,26,0.78)";
+    roundRect(ctx, mapX, mapY, mapW, mapH, 8);
+    ctx.fill();
+    const court = { x: mapX + 6, y: mapY + 6, w: mapW - 12, h: mapH - 12 };
+    ctx.strokeStyle = "rgba(235,235,235,0.85)";
+    ctx.lineWidth = 1;
+    for (const [x1, y1, x2, y2] of COURT_LINES) {
+      const [ax, ay] = courtToBox(x1, y1, court);
+      const [bx, by] = courtToBox(x2, y2, court);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+    }
+    const [nx1, ny] = courtToBox(-6.4, 0, court);
+    const [nx2] = courtToBox(6.4, 0, court);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(nx1, ny);
+    ctx.lineTo(nx2, ny);
+    ctx.stroke();
+
+    const r = Math.max(2.5, mapW * 0.035);
+    for (const b of a.bounces) {
+      if (b.t > t) break;
+      const [x, y] = courtToBox(b.court_x, b.court_y, court);
+      const color = PLAYER_COLOR[hitterOfBounce(b.half)];
+      const fresh = t - b.t < FRESH_BOUNCE_S;
+      ctx.beginPath();
+      ctx.arc(x, y, fresh ? r * 1.8 : r, 0, Math.PI * 2);
+      if (b.in_singles) {
+        ctx.fillStyle = color;
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+  }
+
+  let cardY = show.minimap ? mapY + mapH + 6 : mapY;
+  if (show.shotCard) {
+    const shot = [...a.shots].reverse().find((s) => s.hit_t <= t && t - s.hit_t < SHOT_CARD_S);
+    if (shot) {
+      const h = Math.max(38, mapW * 0.42);
+      ctx.fillStyle = "rgba(20,22,26,0.78)";
+      roundRect(ctx, mapX, cardY, mapW, h, 8);
+      ctx.fill();
+      ctx.fillStyle = PLAYER_COLOR[shot.hitter];
+      ctx.font = `600 ${Math.round(h * 0.26)}px system-ui, sans-serif`;
+      ctx.fillText(PLAYER_LABEL[shot.hitter], mapX + 8, cardY + h * 0.38);
+      ctx.fillStyle = "#fff";
+      ctx.font = `700 ${Math.round(h * 0.36)}px system-ui, sans-serif`;
+      ctx.fillText(`${Math.round(shot.speed_kmh)} km/h`, mapX + 8, cardY + h * 0.82);
+      cardY += h + 6;
+    }
+  }
+
+  if (show.rally) {
+    const rally = a.rallies.find((r) => r.start_t <= t && t <= r.end_t);
+    if (rally) {
+      const label = `Rally ${rally.index + 1}/${a.rallies.length} · ${rally.shots} shots`;
+      ctx.font = `600 ${Math.max(12, Math.round(box.w * 0.014))}px system-ui, sans-serif`;
+      const w = ctx.measureText(label).width + 16;
+      const h = Math.max(24, box.w * 0.024);
+      ctx.fillStyle = "rgba(20,22,26,0.78)";
+      roundRect(ctx, box.x + pad, box.y + pad, w, h, h / 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff";
+      ctx.fillText(label, box.x + pad + 8, box.y + pad + h * 0.68);
+    }
+  }
+}

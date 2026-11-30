@@ -14,6 +14,19 @@ mise install
 cd pipeline && mise exec -- uv sync
 ```
 
+## Web app (local)
+
+```bash
+cd services/api && mise exec -- uv sync && cd ../..
+cd apps/web && npm install && cd ../..
+mise exec -- uv run --project services/api tv-api        # API on :8000 (analysis worker included)
+mise exec -- npm run dev --prefix apps/web                 # web on :3000
+```
+
+Open http://localhost:3000, upload a video, and watch it analyze. The session page plays the video with live overlays (bounce map, shot speed, rally counter), per-player stats, a bounce map, a rally list to jump around, and downloads for the highlight reel and the dead-time-cut video.
+
+Local v1 keeps session metadata in SQLite (`data/app.db`) and files under `data/sessions/<id>/`, with an in-process worker; Postgres, a job queue, and object storage come with deployment (M6, see docs/ARCHITECTURE.md). The ball detector weights must exist (see below).
+
 ## Pipeline CLI
 
 ```bash
