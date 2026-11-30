@@ -188,18 +188,48 @@ def attach_shots(bounces: list[Bounce], shots: list[ShotSpeed]) -> list[Bounce]:
     return out
 
 
-NET_BALL_DELAY_S = 0.9
+# Where the ball is shortly after a rally-ending hit tells a net ball apart: it drops
+# and rolls by the net, while a ball that cleared is over the other court or lost.
+NET_WINDOW_S = (0.8, 2.2)
+NET_NEAR_M = 3.0
+NET_MIN_POINTS = 2
+
+
+def net_evidence(
+    xy: np.ndarray, ts: np.ndarray, camera: Camera, hit_t: float
+) -> tuple[float, float] | None:
+    """(court x, time) of the ball resting by the net after a hit, or None.
+
+    Tracked points in the window after the hit are put on the ground; points that land
+    off the court area are airborne or clutter and are dropped. It is a net ball when
+    the rest sit, in the median, within NET_NEAR_M of the net. Requiring the net (not
+    just the hitter's side) keeps balls lying around the baselines from counting.
+    """
+    f0, f1 = (int(np.searchsorted(ts, hit_t + w)) for w in NET_WINDOW_S)
+    pts, times = [], []
+    for f in np.flatnonzero(~np.isnan(xy[f0:f1, 0])) + f0:
+        g = camera.point_on_plane_z(float(xy[f, 0]), float(xy[f, 1]), 0.0)
+        if g is not None and abs(g[0]) < 8.0 and abs(g[1]) < 15.0:
+            pts.append(g[:2])
+            times.append(float(ts[f]))
+    if len(pts) < NET_MIN_POINTS:
+        return None
+    ground = np.array(pts)
+    if abs(float(np.median(ground[:, 1]))) >= NET_NEAR_M:
+        return None
+    first = next(i for i, p in enumerate(ground) if abs(p[1]) < NET_NEAR_M)
+    return float(np.median(ground[:, 0])), times[first]
 
 
 def add_unreturned_net_balls(
     analysis: Analysis, xy: np.ndarray, camera: Camera, timestamps: list[float]
 ) -> list[Bounce]:
-    """A rally that ends on a hit with no landing after it most likely ended in the net
-    (on the reference session 5 of SwingVision's 6 net balls end a rally this way; the
-    tracker rarely sees the ball at the net itself). Place one on the net line.
+    """A rally that ends on a hit with no landing after it, and the ball then seen by the
+    net (`net_evidence`), ended in the net: place one on the net line.
 
-    Across-court position: the last tracked ball point after the hit, traced to the net
-    plane; centered when there is none. Hitter: whoever received the previous landing.
+    Without that evidence the rally just ends with no landing. Most such endings are a
+    ball lost out of frame or an untracked return, not a net ball. Hitter: whoever
+    received the previous landing.
     """
     ts = np.asarray(timestamps)
     shot_hits = {round(s.hit_t, 3) for s in analysis.shots}
@@ -211,22 +241,17 @@ def add_unreturned_net_balls(
         last = hits[-1]
         if any(last.t < b.t <= last.t + 2.5 for b in analysis.bounces):
             continue
-        t = last.t + NET_BALL_DELAY_S
-        f0, f1 = (int(np.searchsorted(ts, v)) for v in (last.t, t + 0.5))
-        x_net = 0.0
-        seen = np.flatnonzero(~np.isnan(xy[f0:f1, 0]))
-        if len(seen):
-            px, py = xy[f0 + seen[-1]]
-            p = camera.point_on_plane_y(float(px), float(py), 0.0)
-            if p is not None and abs(p[0]) < 6.4:
-                x_net = float(p[0])
+        evidence = net_evidence(xy, ts, camera, last.t)
+        if evidence is None:
+            continue
+        x_net, t = evidence
         before = [b for b in analysis.bounces if b.t < last.t]
         hitter = before[-1].half if before else "near"
         frame = int(np.clip(np.searchsorted(ts, t), 0, len(ts) - 1))
         out.append(
             Bounce(
                 frame=frame,
-                t=round(float(t), 3),
+                t=round(t, 3),
                 img_x=-1.0,
                 img_y=-1.0,
                 court_x=round(x_net, 3),

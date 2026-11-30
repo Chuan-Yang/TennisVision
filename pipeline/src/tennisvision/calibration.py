@@ -224,8 +224,12 @@ def _score(
     # Unique pixels, so a degenerate fit that piles the whole model onto one line
     # cannot score by hitting the same pixels many times.
     hits = len({(x, y) for x, y in ij[d <= 2].tolist()})
-    misses = ((d > 4) & flat[ij[:, 1], ij[:, 0]]).sum()
-    # A model line across visible bare court is strong evidence the fit is wrong.
+    # A model line with no paint under it is evidence against the fit: on bare court
+    # anywhere, and anywhere in the near half, which nothing hides from a camera behind
+    # the baseline (lighting reflections there defeat the bare-court test). Far-half
+    # lines sit behind the net, whose tape and mesh look like paint.
+    near_half = samples[inside][:, 1] < -0.5
+    misses = ((d > 4) & (flat[ij[:, 1], ij[:, 0]] | near_half)).sum()
     return float(hits - miss_weight * misses)
 
 
