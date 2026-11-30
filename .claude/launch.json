@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "labeler",
+      "runtimeExecutable": "mise",
+      "runtimeArgs": [
+        "exec", "--", "uv", "run", "--project", "pipeline",
+        "tv", "label", "data/reference/Original.mp4", "--no-open", "--port", "8765"
+      ],
+      "port": 8765
+    }
+  ]
+}

@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import webbrowser
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from tennisvision.evaluate import evaluate_ball, evaluate_events, evaluate_rallies
+from tennisvision.frames import extract_frames
+from tennisvision.labels import LabelError, load_labels
+from tennisvision.video import probe
+
+app = typer.Typer(no_args_is_help=True, add_completion=False, help="TennisVision pipeline tools")
+
+VideoArg = Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="Video file")]
+
+
+def data_dir() -> Path:
+    return Path(os.environ.get("TV_DATA_DIR", "data"))
+
+
+def default_labels_path(video: Path) -> Path:
+    return data_dir() / "labels" / f"{video.stem}.labels.json"
+
+
+@app.callback()
+def main(verbose: Annotated[bool, typer.Option("--verbose", "-v")] = False) -> None:
+    logging.basicConfig(
+        level=logging.INFO if verbose else logging.WARNING,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+
+
+@app.command("probe")
+def probe_cmd(video: VideoArg) -> None:
+    """Print basic video metadata."""
+    info = probe(video)
+    typer.echo(
+        json.dumps(
+            {
+                "path": str(info.path),
+                "width": info.width,
+                "height": info.height,
+                "codec": info.codec,
+                "duration_s": round(info.duration_s, 3),
+                "avg_fps": round(info.avg_fps, 3),
+                "frame_count_estimate": info.frame_count_estimate,
+            },
+            indent=2,
+        )
+    )
+
+
+@app.command()
+def extract(
+    video: VideoArg,
+    force: Annotated[bool, typer.Option(help="Re-extract even if cached")] = False,
+) -> None:
+    """Decode all frames to the JPEG cache under $TV_DATA_DIR/cache."""
+    cache = extract_frames(video, data_dir() / "cache", force=force)
+    typer.echo(f"{cache.index.frame_count} frames, {cache.index.fps:.2f} fps -> {cache.directory}")
+
+
+@app.command()
+def label(
+    video: VideoArg,
+    labels: Annotated[Path | None, typer.Option(help="Labels JSON path")] = None,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    open_browser: Annotated[bool, typer.Option("--open/--no-open")] = True,
+) -> None:
+    """Open the browser labeling tool for a video."""
+    import uvicorn
+
+    from tennisvision.labeler.app import create_app
+
+    labels_path = labels or default_labels_path(video)
+    typer.echo("Preparing frames (first run decodes the whole video)...")
+    cache = extract_frames(video, data_dir() / "cache")
+    try:
+        api = create_app(cache, labels_path)
+    except LabelError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--labels") from None
+    url = f"http://{host}:{port}/"
+    typer.echo(f"Labeling {video.name} -> {labels_path}\nOpen {url}")
+    if open_browser:
+        webbrowser.open(url)
+    uvicorn.run(api, host=host, port=port, log_level="warning")
+
+
+@app.command("eval")
+def eval_cmd(
+    truth: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    pred: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    frame_tol: Annotated[int, typer.Option(help="Event match tolerance in frames")] = 2,
+    rally_tol: Annotated[int, typer.Option(help="Rally boundary tolerance in frames")] = 15,
+    ball_px: Annotated[float, typer.Option(help="Ball match tolerance in pixels")] = 5.0,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Compare predicted labels to ground truth."""
+    try:
+        t, p = load_labels(truth), load_labels(pred)
+    except LabelError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    if t.video.video_id != p.video.video_id:
+        raise typer.BadParameter("truth and prediction are for different videos")
+
+    metrics = [
+        *evaluate_events(t, p, frame_tol),
+        evaluate_ball(t, p, ball_px),
+        *evaluate_rallies(t, p, rally_tol),
+    ]
+    if as_json:
+        typer.echo(json.dumps([m.as_dict() for m in metrics], indent=2))
+        return
+    typer.echo(
+        f"{'metric':<12}{'tp':>5}{'fp':>5}{'fn':>5}"
+        f"{'prec':>8}{'recall':>8}{'f1':>8}{'d_frame':>9}{'d_px':>8}"
+    )
+    for m in metrics:
+        df = "-" if m.mean_frame_error is None else f"{m.mean_frame_error:.2f}"
+        dp = "-" if m.mean_px_error is None else f"{m.mean_px_error:.1f}"
+        typer.echo(
+            f"{m.name:<12}{m.tp:>5}{m.fp:>5}{m.fn:>5}{m.precision:>8.3f}{m.recall:>8.3f}{m.f1:>8.3f}{df:>9}{dp:>8}"
+        )

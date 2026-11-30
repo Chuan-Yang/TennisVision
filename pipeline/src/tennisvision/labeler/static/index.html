@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TennisVision Labeler</title>
+  <link rel="stylesheet" href="/static/labeler.css">
+</head>
+<body>
+  <main id="stage">
+    <div id="canvas-wrap">
+      <canvas id="frame"></canvas>
+      <canvas id="loupe" width="180" height="180"></canvas>
+    </div>
+    <div id="timeline">
+      <input id="scrub" type="range" min="0" value="0" step="1" aria-label="Frame">
+      <canvas id="track" height="18"></canvas>
+    </div>
+    <div id="statusbar">
+      <span id="frame-label"></span>
+      <span id="rally-label"></span>
+      <span id="save-label"></span>
+    </div>
+  </main>
+
+  <aside id="panel">
+    <section>
+      <h2>Mode</h2>
+      <div id="modes" class="chips"></div>
+      <p id="mode-hint" class="hint"></p>
+    </section>
+
+    <section id="hit-opts">
+      <h2>Next hit</h2>
+      <div class="row"><span class="k">Player</span><div id="players" class="chips"></div></div>
+      <div class="row"><span class="k">Stroke</span><div id="strokes" class="chips"></div></div>
+    </section>
+
+    <section id="court-opts" hidden>
+      <h2>Court keypoints</h2>
+      <ol id="court-list"></ol>
+    </section>
+
+    <section>
+      <h2>Counts</h2>
+      <div id="counts" class="counts"></div>
+    </section>
+
+    <section class="grow">
+      <h2>Events <span class="hint">click to jump</span></h2>
+      <ul id="event-list"></ul>
+    </section>
+
+    <section>
+      <h2>Rallies</h2>
+      <ul id="rally-list"></ul>
+    </section>
+
+    <button id="help-btn" type="button">Keyboard shortcuts (?)</button>
+  </aside>
+
+  <dialog id="help">
+    <h2>Shortcuts</h2>
+    <table>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>previous / next frame (<kbd>Shift</kbd> = 10 frames)</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>play / pause</td></tr>
+      <tr><td><kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd></td><td>mode: bounce / hit / net — then click the ball</td></tr>
+      <tr><td><kbd>T</kbd></td><td>mode: ball track — click ball, auto-advances</td></tr>
+      <tr><td><kbd>X</kbd></td><td>(track mode) ball not visible on this frame, advance</td></tr>
+      <tr><td><kbd>C</kbd></td><td>mode: court keypoints — click in order, <kbd>Tab</kbd> to skip</td></tr>
+      <tr><td><kbd>1</kbd> <kbd>2</kbd></td><td>player near / far</td></tr>
+      <tr><td><kbd>F</kbd> <kbd>D</kbd> <kbd>V</kbd> <kbd>S</kbd> <kbd>O</kbd> <kbd>E</kbd></td><td>stroke: forehand / backhand / volley / serve / overhead / feed (applies to selected hit too)</td></tr>
+      <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>rally start / end at current frame</td></tr>
+      <tr><td><kbd>,</kbd> <kbd>.</kbd></td><td>jump to previous / next event</td></tr>
+      <tr><td><kbd>Del</kbd></td><td>delete selected event (track mode: ball point on this frame)</td></tr>
+      <tr><td><kbd>Z</kbd></td><td>undo</td></tr>
+    </table>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+
+  <script src="/static/labeler.js"></script>
+</body>
+</html>

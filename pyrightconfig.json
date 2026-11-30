@@ -1,0 +1,6 @@
+{
+  "venvPath": "pipeline",
+  "venv": ".venv",
+  "extraPaths": ["pipeline/src", "pipeline/tests"],
+  "pythonVersion": "3.12"
+}
