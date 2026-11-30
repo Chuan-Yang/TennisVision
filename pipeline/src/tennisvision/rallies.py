@@ -39,6 +39,7 @@ def segment_rallies(
     bounce_t: Sequence[float],
     *,
     video_end_t: float,
+    dead_ball_t: Sequence[float] = (),
     max_gap_s: float = 3.3,
     min_events: int = 2,
     lead_in_s: float = 1.5,
@@ -52,11 +53,18 @@ def segment_rallies(
     session's hit gaps), so shots = span / tempo + 1, plus one when the rally opens
     with a bounce (the first hit, usually a quiet feed, was not heard). Never fewer
     than the hits or bounces actually detected.
+
+    `dead_ball_t`: landings that end the point (net balls, clear outs). The rally stops
+    there even when the next feed follows quickly.
     """
     events = sorted([(t, "hit") for t in hit_t] + [(t, "bounce") for t in bounce_t])
+    dead = {round(t, 3) for t in dead_ball_t}
     groups: list[list[tuple[float, str]]] = []
     for ev in events:
-        if groups and ev[0] - groups[-1][-1][0] <= max_gap_s:
+        ended = (
+            bool(groups) and groups[-1][-1][1] == "bounce" and round(groups[-1][-1][0], 3) in dead
+        )
+        if groups and not ended and ev[0] - groups[-1][-1][0] <= max_gap_s:
             groups[-1].append(ev)
         else:
             groups.append([ev])

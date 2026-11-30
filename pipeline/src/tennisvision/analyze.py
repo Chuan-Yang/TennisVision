@@ -23,7 +23,7 @@ from tennisvision.calibration import (
     video_backgrounds,
 )
 from tennisvision.camera import Camera, camera_from_calibration
-from tennisvision.court import DOUBLES_WIDTH, LENGTH, in_singles_court
+from tennisvision.court import DOUBLES_WIDTH, LENGTH, SINGLES_WIDTH, in_singles_court
 from tennisvision.events import BallEvent, clean_track, detect_events
 from tennisvision.frames import FrameCache
 from tennisvision.labels import BallPoint, Event, LabelSet
@@ -159,14 +159,40 @@ def analyze_track(
         )
         analysis.bounces = attach_shots(analysis.bounces, analysis.shots)
         analysis.bounces = add_unreturned_net_balls(analysis, xy, camera, cache.index.timestamps)
+        # Now that landings are called in/out/net, a dead ball ends its rally.
+        analysis.rallies = rallies_for(analysis, cache.index.timestamps, split_at_dead_balls=True)
     return analysis, xy, events
 
 
-def rallies_for(analysis: Analysis, timestamps: list[float]) -> list[Rally]:
+# An out call closer to the line than this is within our position error (~1 m median
+# against SwingVision), so it does not end the rally on its own.
+CLEAR_OUT_M = 0.3
+
+
+def out_by_m(b: Bounce) -> float:
+    """How far outside the singles court a landing is (0 when inside)."""
+    dx = max(0.0, abs(b.court_x) - SINGLES_WIDTH / 2)
+    dy = max(0.0, abs(b.court_y) - LENGTH / 2)
+    return float(np.hypot(dx, dy))
+
+
+def dead_balls(bounces: list[Bounce]) -> list[float]:
+    """Landings that end the point: net balls and clear outs."""
+    return [
+        b.t
+        for b in bounces
+        if b.result == "net" or (b.result == "out" and out_by_m(b) > CLEAR_OUT_M)
+    ]
+
+
+def rallies_for(
+    analysis: Analysis, timestamps: list[float], *, split_at_dead_balls: bool = False
+) -> list[Rally]:
     return segment_rallies(
         [h.t for h in analysis.hits],
         [b.t for b in analysis.bounces],
         video_end_t=float(timestamps[-1]),
+        dead_ball_t=dead_balls(analysis.bounces) if split_at_dead_balls else (),
     )
 
 
