@@ -92,6 +92,40 @@ def label(
     uvicorn.run(api, host=host, port=port, log_level="warning")
 
 
+@app.command("swingvision")
+def swingvision_cmd(
+    swingvision_video: VideoArg,
+    original_video: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    out: Annotated[Path | None, typer.Option(help="Output JSON path")] = None,
+) -> None:
+    """Extract shot speeds, strokes, and bounces from a SwingVision-rendered video."""
+    from tennisvision.ocr import OcrUnavailableError, vision_ocr
+    from tennisvision.swingvision import extract as sv_extract
+
+    cache_root = data_dir() / "cache"
+    sv = extract_frames(swingvision_video, cache_root)
+    orig = extract_frames(original_video, cache_root)
+    try:
+        result = sv_extract(sv, orig, vision_ocr, progress=lambda s: typer.echo(f"  {s}..."))
+    except OcrUnavailableError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
+
+    out = out or data_dir() / "labels" / f"{original_video.stem}.swingvision.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result.as_dict(), indent=2))
+
+    shots = result.shots
+    with_speed = [s for s in shots if s.speed_kmh is not None]
+    with_bounce = [s for s in shots if s.bounce is not None]
+    typer.echo(
+        f"{len(shots)} shots ({len(with_speed)} with speed, {len(with_bounce)} with bounce); "
+        f"SwingVision starts {result.offset_s_median:+.2f}s into original; "
+        f"alignment min score {result.alignment_score_min:.2f}; "
+        f"minimap fit residual {result.minimap_residual_px:.2f}px\n-> {out}"
+    )
+
+
 @app.command("eval")
 def eval_cmd(
     truth: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],

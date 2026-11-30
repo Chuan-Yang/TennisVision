@@ -21,6 +21,7 @@ mise exec -- uv run --project pipeline tv probe <video>     # metadata
 mise exec -- uv run --project pipeline tv extract <video>   # decode frames to data/cache
 mise exec -- uv run --project pipeline tv label <video>     # browser labeling tool
 mise exec -- uv run --project pipeline tv eval <truth> <pred>
+mise exec -- uv run --project pipeline tv swingvision <swingvision.mp4> <original.mp4>  # macOS, needs --extra swingvision
 ```
 
 Videos, frame caches, and labels live in `data/` (gitignored). Override with `TV_DATA_DIR`.

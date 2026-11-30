@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-import av
 from PIL import Image
 
 FINGERPRINT_CHUNK = 1 << 20
@@ -31,6 +30,8 @@ class DecodedFrame:
 
 
 def probe(path: str | Path) -> VideoInfo:
+    import av
+
     path = Path(path)
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
@@ -58,6 +59,8 @@ def iter_frames(path: str | Path) -> Iterator[DecodedFrame]:
     Phones record variable frame rate, so `t` comes from each frame's pts,
     never from index / fps.
     """
+    import av
+
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"

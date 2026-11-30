@@ -2,6 +2,21 @@
 
 Ground-truth labels are how we measure every pipeline stage. Labels live in `data/labels/` (gitignored, never committed).
 
+## Start with SwingVision reference labels (no clicking)
+
+If you have SwingVision's exported video of the same session, extract its shot data first:
+
+```bash
+cd pipeline && mise exec -- uv sync --extra swingvision   # macOS Vision OCR, once
+cd .. && mise exec -- uv run --project pipeline tv swingvision data/reference/SwingVision.mp4 data/reference/Original.mp4
+```
+
+Writes `data/labels/Original.swingvision.json`: per shot, the hitter (near/far, from which half the ball lands in), stroke, spin, speed (km/h), hit time, and bounce time + court position in meters + in/out/net. Times are on the **original** video's timeline (SwingVision's export is trimmed; the extractor aligns them).
+
+How it works: OCR reads the shot card when it changes (≈ hit time, within a few frames); the minimap dot that pops in marks the bounce (≈ bounce time); dot pixel → meters via the minimap's court lines. `ocr_uncertain: true` marks a card read from a crossfade frame.
+
+These are SwingVision's estimates, not ground truth. Use them as a comparison baseline, and hand-label (below) only to spot-check or where they disagree with our pipeline.
+
 ## Run
 
 ```bash
