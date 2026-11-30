@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import CourtMap from "@/components/CourtMap";
 import Player, { type Overlays, type PlayerHandle } from "@/components/Player";
 import { fileUrl, getAnalysis, getSession, videoUrl, type Analysis, type Session } from "@/lib/api";
+import { bouncesInRally, sortedRallies } from "@/lib/rallies";
 import {
   NO_SPEED_COLOR,
   PLAYER_COLOR,
@@ -21,6 +22,8 @@ export default function SessionView({ id }: { id: string }) {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [overlays, setOverlays] = useState<Overlays>({ minimap: true, shotCard: true, rally: true });
+  // Position in the start-sorted rally list shown on the side map; null = whole session.
+  const [selected, setSelected] = useState<number | null>(null);
   const player = useRef<PlayerHandle>(null);
 
   useEffect(() => {
@@ -114,7 +117,14 @@ export default function SessionView({ id }: { id: string }) {
                 )}
               </span>
             </div>
-            <RallyList analysis={analysis} onSeek={(t) => player.current?.seek(t)} />
+            <RallyList
+              analysis={analysis}
+              selected={selected}
+              onSelect={(position, t) => {
+                setSelected(position);
+                player.current?.seek(t);
+              }}
+            />
           </div>
 
           <aside className="space-y-4">
@@ -122,8 +132,15 @@ export default function SessionView({ id }: { id: string }) {
               <PlayerCard key={p} player={p} analysis={analysis} />
             ))}
             <div className="rounded-xl border border-line bg-panel p-4">
-              <h3 className="mb-3 text-sm font-semibold">Where shots landed</h3>
-              <CourtMap bounces={analysis.bounces} onSelect={(t) => player.current?.seek(t)} />
+              <MapHeader analysis={analysis} selected={selected} onShowAll={() => setSelected(null)} />
+              <CourtMap
+                bounces={
+                  selected === null
+                    ? analysis.bounces
+                    : bouncesInRally(analysis, sortedRallies(analysis), selected)
+                }
+                onSelect={(t) => player.current?.seek(t)}
+              />
               <SpeedLegend />
               <p className="mt-2 text-xs text-muted">
                 Filled = in, ring = out or net (net balls sit on the net line). Far half shows the near
@@ -179,21 +196,57 @@ function Stat({ label, value }: { label: string; value: string | number }) {
   );
 }
 
-function RallyList({ analysis, onSeek }: { analysis: Analysis; onSeek: (t: number) => void }) {
-  if (!analysis.rallies.length) return null;
-  const longest = Math.max(...analysis.rallies.map((r) => r.shots));
+function MapHeader({
+  analysis,
+  selected,
+  onShowAll,
+}: {
+  analysis: Analysis;
+  selected: number | null;
+  onShowAll: () => void;
+}) {
+  const rally = selected === null ? null : sortedRallies(analysis)[selected];
+  return (
+    <div className="mb-3 flex items-baseline justify-between gap-2">
+      <h3 className="text-sm font-semibold">
+        {rally ? `Rally ${selected! + 1} · ${rally.shots} shots` : "Where shots landed"}
+      </h3>
+      {rally && (
+        <button onClick={onShowAll} className="text-xs text-accent hover:underline">
+          All rallies
+        </button>
+      )}
+    </div>
+  );
+}
+
+function RallyList({
+  analysis,
+  selected,
+  onSelect,
+}: {
+  analysis: Analysis;
+  selected: number | null;
+  onSelect: (position: number, t: number) => void;
+}) {
+  const rallies = sortedRallies(analysis);
+  if (!rallies.length) return null;
+  const longest = Math.max(...rallies.map((r) => r.shots));
   return (
     <div className="rounded-xl border border-line bg-panel p-4">
       <h3 className="mb-3 text-sm font-semibold">Rallies</h3>
       <ul className="space-y-1.5">
-        {analysis.rallies.map((r) => (
+        {rallies.map((r, position) => (
           <li key={r.index}>
             <button
-              onClick={() => onSeek(r.start_t)}
-              className="flex w-full items-center gap-3 rounded-md px-2 py-1 text-left text-sm hover:bg-background"
+              onClick={() => onSelect(position, r.start_t)}
+              aria-pressed={selected === position}
+              className={`flex w-full items-center gap-3 rounded-md px-2 py-1 text-left text-sm hover:bg-background ${
+                selected === position ? "bg-accent/10 ring-1 ring-accent" : ""
+              }`}
             >
               <span className="w-14 tabular-nums text-muted">{formatTime(r.start_t)}</span>
-              <span className="w-16">Rally {r.index + 1}</span>
+              <span className="w-16">Rally {position + 1}</span>
               <span className="h-2 flex-1 overflow-hidden rounded bg-line">
                 <span className="block h-full bg-accent" style={{ width: `${(r.shots / longest) * 100}%` }} />
               </span>

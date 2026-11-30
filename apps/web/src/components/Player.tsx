@@ -4,6 +4,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 
 import type { Analysis } from "@/lib/api";
 import { COURT_LINES, courtToBox } from "@/lib/court";
+import { rallyAt, sortedRallies } from "@/lib/rallies";
 import { PLAYER_COLOR, PLAYER_LABEL, speedColor } from "@/lib/stats";
 
 export interface Overlays {
@@ -135,8 +136,12 @@ function drawOverlays(ctx: CanvasRenderingContext2D, box: Box, t: number, a: Ana
     ctx.stroke();
 
     const r = Math.max(2.5, mapW * 0.035);
+    // Only the current rally's landings: the map clears when the next rally starts.
+    const rallies = sortedRallies(a);
+    const current = rallyAt(rallies, t);
     for (const b of a.bounces) {
       if (b.t > t) break;
+      if (rallies.length && rallyAt(rallies, b.t) !== current) continue;
       const [x, y] = courtToBox(b.court_x, b.court_y, court);
       const color = speedColor(b.speed_kmh);
       const fresh = t - b.t < FRESH_BOUNCE_S;
