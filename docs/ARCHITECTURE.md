@@ -11,8 +11,9 @@ Tennis-only, single-camera video analysis **web app**. Upload a recorded session
 | Mode | **Practice / rally mode first.** Match mode (serves, scoring) deferred to post-v1 |
 | Speed ground truth | No radar → validate via slow-mo side camera + SwingVision comparison (see Evaluation) |
 | Processing | Offline, after upload (not live) |
-| Video storage | **User owns the video** (local file or Google Drive). We hold it only temporarily for processing (auto-delete ≤ 24 h). We store results only. |
-| Compute | Self-hosted worker on own Mac first ($0); serverless GPU optional later |
+| Video storage | Videos kept in Cloudflare R2 (decided 2026-11-30, replacing "temporary copy only"). The browser uploads straight to R2, and playback comes from R2. |
+| Access | Invite-only (Supabase Auth, email code; sign-ups off). One shared library for everyone invited. See [DEPLOY.md](DEPLOY.md) |
+| Compute | Self-hosted worker on own Mac. It pulls queued jobs from Supabase, so no inbound connection is needed. Serverless GPU optional later |
 | Cost target | $0 during development, ~$0–10/month hosted for personal use |
 | Repo | Private GitHub repo under personal account |
 

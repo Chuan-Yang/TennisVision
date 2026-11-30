@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import Link from "next/link";
+
+import SignOut from "@/components/SignOut";
+import { currentUser, isAdmin } from "@/lib/supabase/server";
+
 import "./globals.css";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
@@ -11,7 +15,8 @@ export const metadata: Metadata = {
   description: "Shot speed, bounce map, rallies and highlights from one camera.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const user = await currentUser();
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <body className="min-h-full flex flex-col">
@@ -21,6 +26,17 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <span className="inline-block h-3 w-3 rounded-full bg-ball" aria-hidden />
               TennisVision
             </Link>
+            {user && (
+              <nav className="ml-auto flex items-center gap-4">
+                {isAdmin(user) && (
+                  <Link href="/admin" className="text-sm text-muted hover:text-foreground">
+                    Invites
+                  </Link>
+                )}
+                <span className="hidden text-sm text-muted sm:inline">{user.email}</span>
+                <SignOut />
+              </nav>
+            )}
           </div>
         </header>
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6">{children}</main>

@@ -5,21 +5,33 @@
       "name": "labeler",
       "runtimeExecutable": "mise",
       "runtimeArgs": [
-        "exec", "--", "uv", "run", "--project", "pipeline",
-        "tv", "label", "data/reference/Original.mp4", "--no-open", "--port", "8765"
+        "exec",
+        "--",
+        "uv",
+        "run",
+        "--project",
+        "pipeline",
+        "tv",
+        "label",
+        "data/reference/Original.mp4",
+        "--no-open",
+        "--port",
+        "8765"
       ],
       "port": 8765
     },
     {
-      "name": "api",
-      "runtimeExecutable": "mise",
-      "runtimeArgs": ["exec", "--", "uv", "run", "--project", "services/api", "tv-api"],
-      "port": 8000
-    },
-    {
       "name": "web",
       "runtimeExecutable": "mise",
-      "runtimeArgs": ["exec", "--", "npm", "run", "dev", "--prefix", "apps/web"],
+      "runtimeArgs": [
+        "exec",
+        "--",
+        "npm",
+        "run",
+        "dev",
+        "--prefix",
+        "apps/web"
+      ],
       "port": 3000
     }
   ]

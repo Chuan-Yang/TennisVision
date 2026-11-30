@@ -7,6 +7,7 @@ import { deleteSession, listSessions, uploadSession, type Session } from "@/lib/
 
 function StatusPill({ s }: { s: Session }) {
   const styles: Record<Session["status"], string> = {
+    uploading: "bg-line text-muted",
     queued: "bg-line text-muted",
     processing: "bg-ball/30 text-foreground",
     done: "bg-accent/15 text-accent",
@@ -41,7 +42,7 @@ export default function Home() {
     };
   }, [tick]);
 
-  const busy = sessions?.some((s) => s.status === "queued" || s.status === "processing");
+  const busy = sessions?.some((s) => s.status !== "done" && s.status !== "failed");
   useEffect(() => {
     if (!busy) return;
     const id = setInterval(refresh, 2000);
@@ -80,7 +81,8 @@ export default function Home() {
       <form onSubmit={onUpload} className="h-fit rounded-xl border border-line bg-panel p-5">
         <h2 className="text-lg font-semibold">New session</h2>
         <p className="mt-1 text-sm text-muted">
-          Upload a video filmed from behind one baseline. Analysis runs on this machine.
+          Upload a video filmed from behind one baseline. It is analyzed in the background; you can close this
+          page once the upload finishes.
         </p>
         <label className="mt-4 block text-sm font-medium" htmlFor="title">
           Title
@@ -131,7 +133,8 @@ export default function Home() {
                   <span className="font-medium">{s.title}</span>
                 )}
                 <div className="truncate text-xs text-muted">
-                  {s.filename} · {new Date(s.created_at * 1000).toLocaleString()}
+                  {s.filename} · {s.created_by_email ? `${s.created_by_email} · ` : ""}
+                  {new Date(s.created_at * 1000).toLocaleString()}
                 </div>
                 {s.status === "processing" && (
                   <div className="mt-2 h-1.5 w-full overflow-hidden rounded bg-line">

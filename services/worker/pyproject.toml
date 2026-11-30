@@ -1,0 +1,40 @@
+[project]
+name = "tennisvision-worker"
+version = "0.1.0"
+description = "TennisVision analysis worker: pulls queued sessions from Supabase, analyzes videos from object storage"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "tennisvision",
+    "boto3>=1.35",
+    "httpx>=0.27",
+]
+
+[tool.uv.sources]
+tennisvision = { path = "../../pipeline", editable = true }
+
+[dependency-groups]
+dev = [
+    "moto[s3,server]==5.2.5",
+    "pytest>=8.3",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tennisvision_worker"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[project.scripts]
+tv-worker = "tennisvision_worker.cli:main"

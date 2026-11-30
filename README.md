@@ -14,18 +14,18 @@ mise install
 cd pipeline && mise exec -- uv sync
 ```
 
-## Web app (local)
+## Web app
+
+Invite-only site on Vercel, with Supabase for sign-in and the database, Cloudflare R2 for videos, and analysis on a Mac worker that pulls jobs. Setup, environment variables and local development: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ```bash
-cd services/api && mise exec -- uv sync && cd ../..
-cd apps/web && npm install && cd ../..
-mise exec -- uv run --project services/api tv-api        # API on :8000 (analysis worker included)
-mise exec -- npm run dev --prefix apps/web                 # web on :3000
+mise exec -- npm run dev --prefix apps/web                                                  # web on :3000
+mise exec -- uv run --project services/worker tv-worker --env-file services/worker/.env.local-dev   # Mac worker
 ```
 
-Open http://localhost:3000, upload a video, and watch it analyze. The session page plays the video with live overlays (bounce map, shot speed, rally counter), per-player stats, a bounce map, a rally list to jump around, and downloads for the highlight reel and the dead-time-cut video.
+The session page plays the video with live overlays (bounce map, shot speed, rally counter). It also shows per-player stats, a bounce map, a rally list to jump around, and downloads for the highlight reel and the dead-time-cut video. The worker needs the ball detector weights (see below).
 
-Local v1 keeps session metadata in SQLite (`data/app.db`) and files under `data/sessions/<id>/`, with an in-process worker; Postgres, a job queue, and object storage come with deployment (M6, see docs/ARCHITECTURE.md). The ball detector weights must exist (see below).
+`services/api` is the earlier single-machine version (FastAPI + SQLite + Cloudflare quick tunnel). The hosted setup above replaces it.
 
 ## Pipeline CLI
 
