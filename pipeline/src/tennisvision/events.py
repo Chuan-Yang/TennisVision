@@ -11,6 +11,7 @@ its exact court position.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 from typing import Literal
 
@@ -91,7 +92,8 @@ def detect_events(
     hit_ratio: float = 1.0,
 ) -> list[BallEvent]:
     events: list[BallEvent] = []
-    for seg in segments(xy):
+    segs = segments(xy)
+    for seg in segs:
         kinks: list[tuple[int, float, float]] = []
         for j, f in enumerate(seg):
             before = seg[(seg >= f - window) & (seg <= f)]
@@ -112,7 +114,207 @@ def detect_events(
             x, y = _vertex(xy, seg, f, window)
             kind: Literal["bounce", "hit"] = "hit" if ratio > hit_ratio else "bounce"
             events.append(BallEvent(kind, f, x, y, round(k, 3), round(ratio, 3)))
-    return sorted(events, key=lambda e: e.frame)
+    events += _gap_events(
+        xy,
+        segs,
+        window=window,
+        min_side_points=min_side_points,
+        min_kink=min_kink,
+        hit_ratio=hit_ratio,
+    )
+    return _fix_double_hits(sorted(events, key=lambda e: e.frame))
+
+
+def _line(f: np.ndarray, v: np.ndarray) -> np.ndarray:
+    return np.polyfit(f, v, 1)
+
+
+def _gap_events(
+    xy: np.ndarray,
+    segs: list[np.ndarray],
+    *,
+    window: int,
+    min_side_points: int,
+    min_kink: float,
+    hit_ratio: float,
+    max_gap: int = 15,
+    max_mismatch_px: float = 40.0,
+) -> list[BallEvent]:
+    """Bounces hidden in a short detection gap.
+
+    Detectors often lose the ball exactly at contact (blur, a racket or the net in
+    front). When one run ends heading down and the next starts heading up a few frames
+    later, extend both paths and put the contact where they meet.
+    """
+    out: list[BallEvent] = []
+    for a, b in itertools.pairwise(segs):
+        gap = int(b[0] - a[-1])
+        if not 1 < gap <= max_gap:
+            continue
+        before = a[a >= a[-1] - window]
+        after = b[b <= b[0] + window]
+        if len(before) < min_side_points or len(after) < min_side_points:
+            continue
+        by, ay = _line(before, xy[before, 1]), _line(after, xy[after, 1])
+        kink = float(by[0] - ay[0])
+        if kink < min_kink:
+            continue
+        # Over a gap the path's curvature matters; extrapolate with parabolas when
+        # there are enough points, falling back to straight lines.
+        deg = 2 if min(len(before), len(after)) >= 4 else 1
+        px_b, py_b = (np.polyfit(before, xy[before, k], deg) for k in (0, 1))
+        px_a, py_a = (np.polyfit(after, xy[after, k], deg) for k in (0, 1))
+        t = _meet(py_b, py_a, float(a[-1]), float(b[0]))
+        if t is None or abs(np.polyval(px_b, t) - np.polyval(px_a, t)) > max_mismatch_px:
+            continue
+        v_b = np.hypot(np.polyval(np.polyder(px_b), t), np.polyval(np.polyder(py_b), t))
+        v_a = np.hypot(np.polyval(np.polyder(px_a), t), np.polyval(np.polyder(py_a), t))
+        ratio = float(v_a / max(v_b, 1e-6))
+        x = float((np.polyval(px_b, t) + np.polyval(px_a, t)) / 2)
+        y = float(np.polyval(py_b, t))
+        kind: Literal["bounce", "hit"] = "hit" if ratio > hit_ratio else "bounce"
+        out.append(BallEvent(kind, round(t), x, y, round(kink, 3), round(ratio, 3)))
+    return out
+
+
+def _meet(p: np.ndarray, q: np.ndarray, lo: float, hi: float) -> float | None:
+    """Time in [lo, hi] where two fitted paths have the same height (closest to the middle)."""
+    roots = np.roots(np.polysub(p, q)) if np.any(np.polysub(p, q)) else np.array([])
+    real = [
+        float(r.real) for r in np.atleast_1d(roots) if abs(r.imag) < 1e-9 and lo <= r.real <= hi
+    ]
+    if not real:
+        return None
+    mid = (lo + hi) / 2
+    return min(real, key=lambda r: abs(r - mid))
+
+
+def _fix_double_hits(
+    events: list[BallEvent], *, max_gap_frames: int = 60, max_ratio: float = 2.0
+) -> list[BallEvent]:
+    """The ball cannot be hit twice in a row without bouncing (volleys aside), so a
+    mild "hit" right after a hit is the bounce in between. Far-court bounces especially
+    can look faster after contact because of perspective."""
+    out: list[BallEvent] = []
+    for e in events:
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and e.kind == "hit"
+            and prev.kind == "hit"
+            and e.frame - prev.frame <= max_gap_frames
+            and e.speed_ratio < max_ratio
+        ):
+            e = BallEvent("bounce", e.frame, e.x, e.y, e.kink, e.speed_ratio)
+        out.append(e)
+    return out
+
+
+def _vertex(xy: np.ndarray, seg: np.ndarray, f: int, window: int) -> tuple[float, float]:
+    """Sub-frame contact point: where the incoming and outgoing paths meet.
+
+    Near the camera the ball moves 10-20 px per frame, so the contact usually falls
+    between frames. Fit the frames strictly before and strictly after the kink (the
+    kink frame itself straddles contact), as parabolas when there are enough points,
+    and intersect them.
+    """
+    before = seg[(seg >= f - window) & (seg < f)]
+    after = seg[(seg > f) & (seg <= f + window)]
+    if len(before) < 2 or len(after) < 2:
+        return float(xy[f, 0]), float(xy[f, 1])
+    deg = 2 if min(len(before), len(after)) >= 4 else 1
+    px_b, py_b = (np.polyfit(before, xy[before, k], deg) for k in (0, 1))
+    px_a, py_a = (np.polyfit(after, xy[after, k], deg) for k in (0, 1))
+    t = _meet(py_b, py_a, float(before[-1]), float(after[0]))
+    if t is None:
+        return float(xy[f, 0]), float(xy[f, 1])
+    x = (np.polyval(px_b, t) + np.polyval(px_a, t)) / 2
+    return float(x), float(np.polyval(py_b, t))
+
+
+def _line(f: np.ndarray, v: np.ndarray) -> np.ndarray:
+    return np.polyfit(f, v, 1)
+
+
+def _gap_events(
+    xy: np.ndarray,
+    segs: list[np.ndarray],
+    *,
+    window: int,
+    min_side_points: int,
+    min_kink: float,
+    hit_ratio: float,
+    max_gap: int = 15,
+    max_mismatch_px: float = 40.0,
+) -> list[BallEvent]:
+    """Bounces hidden in a short detection gap.
+
+    Detectors often lose the ball exactly at contact (blur, a racket or the net in
+    front). When one run ends heading down and the next starts heading up a few frames
+    later, extend both paths and put the contact where they meet.
+    """
+    out: list[BallEvent] = []
+    for a, b in itertools.pairwise(segs):
+        gap = int(b[0] - a[-1])
+        if not 1 < gap <= max_gap:
+            continue
+        before = a[a >= a[-1] - window]
+        after = b[b <= b[0] + window]
+        if len(before) < min_side_points or len(after) < min_side_points:
+            continue
+        by, ay = _line(before, xy[before, 1]), _line(after, xy[after, 1])
+        kink = float(by[0] - ay[0])
+        if kink < min_kink:
+            continue
+        # Over a gap the path's curvature matters; extrapolate with parabolas when
+        # there are enough points, falling back to straight lines.
+        deg = 2 if min(len(before), len(after)) >= 4 else 1
+        px_b, py_b = (np.polyfit(before, xy[before, k], deg) for k in (0, 1))
+        px_a, py_a = (np.polyfit(after, xy[after, k], deg) for k in (0, 1))
+        t = _meet(py_b, py_a, float(a[-1]), float(b[0]))
+        if t is None or abs(np.polyval(px_b, t) - np.polyval(px_a, t)) > max_mismatch_px:
+            continue
+        v_b = np.hypot(np.polyval(np.polyder(px_b), t), np.polyval(np.polyder(py_b), t))
+        v_a = np.hypot(np.polyval(np.polyder(px_a), t), np.polyval(np.polyder(py_a), t))
+        ratio = float(v_a / max(v_b, 1e-6))
+        x = float((np.polyval(px_b, t) + np.polyval(px_a, t)) / 2)
+        y = float(np.polyval(py_b, t))
+        kind: Literal["bounce", "hit"] = "hit" if ratio > hit_ratio else "bounce"
+        out.append(BallEvent(kind, round(t), x, y, round(kink, 3), round(ratio, 3)))
+    return out
+
+
+def _meet(p: np.ndarray, q: np.ndarray, lo: float, hi: float) -> float | None:
+    """Time in [lo, hi] where two fitted paths have the same height (closest to the middle)."""
+    roots = np.roots(np.polysub(p, q)) if np.any(np.polysub(p, q)) else np.array([])
+    real = [
+        float(r.real) for r in np.atleast_1d(roots) if abs(r.imag) < 1e-9 and lo <= r.real <= hi
+    ]
+    if not real:
+        return None
+    mid = (lo + hi) / 2
+    return min(real, key=lambda r: abs(r - mid))
+
+
+def _fix_double_hits(
+    events: list[BallEvent], *, max_gap_frames: int = 60, max_ratio: float = 2.0
+) -> list[BallEvent]:
+    """The ball cannot be hit twice in a row without bouncing (volleys aside), so a
+    mild "hit" right after a hit is the bounce in between. Far-court bounces especially
+    can look faster after contact because of perspective."""
+    out: list[BallEvent] = []
+    for e in events:
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and e.kind == "hit"
+            and prev.kind == "hit"
+            and e.frame - prev.frame <= max_gap_frames
+            and e.speed_ratio < max_ratio
+        ):
+            e = BallEvent("bounce", e.frame, e.x, e.y, e.kink, e.speed_ratio)
+        out.append(e)
+    return out
 
 
 def _vertex(xy: np.ndarray, seg: np.ndarray, f: int, window: int) -> tuple[float, float]:

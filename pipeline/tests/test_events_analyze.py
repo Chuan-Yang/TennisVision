@@ -119,3 +119,30 @@ def test_tracknet_shapes_and_safe_loading(tmp_path) -> None:  # type: ignore[no-
     )
     with pytest.raises(ValueError, match="bg_mode"):
         load_tracknet(path, torch.device("cpu"))
+
+
+def test_detect_events_bridges_gap_at_bounce() -> None:
+    xy = trajectory()
+    xy[27:35] = np.nan
+    bounces = [e for e in detect_events(xy) if e.kind == "bounce"]
+    assert len(bounces) == 1
+    assert abs(bounces[0].frame - 30) <= 1
+    assert (bounces[0].x, bounces[0].y) == pytest.approx((420, 485), abs=8)
+
+
+def test_detect_events_does_not_bridge_long_gaps() -> None:
+    xy = trajectory()
+    xy[20:45] = np.nan
+    assert all(e.kind != "bounce" or e.frame > 45 for e in detect_events(xy))
+
+
+def test_second_hit_in_a_row_becomes_bounce() -> None:
+    from tennisvision.events import BallEvent, _fix_double_hits
+
+    evs = [
+        BallEvent("hit", 10, 0, 0, 3.0, 2.5),
+        BallEvent("hit", 40, 0, 0, 3.0, 1.3),
+        BallEvent("hit", 70, 0, 0, 3.0, 2.6),
+        BallEvent("hit", 200, 0, 0, 3.0, 1.2),
+    ]
+    assert [e.kind for e in _fix_double_hits(evs)] == ["hit", "bounce", "hit", "hit"]

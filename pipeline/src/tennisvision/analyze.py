@@ -199,7 +199,11 @@ def compare_with_swingvision(
 ) -> dict[str, object]:
     """Agreement with SwingVision's bounces and hits (a reference, not ground truth)."""
     shots = swingvision["shots"]
-    sv_bounces = [s["bounce"] for s in shots if s.get("bounce")]
+    # Net balls are drawn at the net, not where the ball touched the ground.
+    sv_bounces = [
+        s["bounce"] for s in shots if s.get("bounce") and s["bounce"].get("result") != "net"
+    ]
+    sv_net = sum(1 for s in shots if s.get("bounce") and s["bounce"].get("result") == "net")
     sv_hits = [s["hit_orig_frame"] for s in shots if s.get("hit_orig_frame") is not None]
 
     def match(pred: list[int], truth: list[int]) -> list[tuple[int, int]]:
@@ -239,6 +243,7 @@ def compare_with_swingvision(
     return {
         "bounces_ours": len(analysis.bounces),
         "bounces_swingvision": len(sv_bounces),
+        "net_balls_swingvision_excluded": sv_net,
         "bounces_matched": len(b_pairs),
         "bounce_distance_m_median": round(float(np.median(dists)), 2) if dists else None,
         "near_half": by_half("near"),

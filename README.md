@@ -38,4 +38,4 @@ Ball detection defaults to [WASB](https://github.com/nttcom/WASB-SBDT) (MIT, NTT
 
 Only the first bounce of each shot is reported (the landing spot, as SwingVision plots it).
 
-Reference clip vs SwingVision (WASB): 17/17 of our bounces match theirs; we find 17 of their 42 (near half 11/20, far half 6/22). Most misses are frames where the ball is lost; the low camera squeezes the far half into ~25 px.
+Reference clip vs SwingVision (WASB): all 22 of our bounces match one of theirs; we find 22 of their 36 ground bounces (near half 13/19, far half 9/17; their 6 net balls excluded). Bounces hidden in short detection gaps are recovered by extrapolating both sides of the gap. Median distance to SwingVision's spot is 1.2 m on the near half and 3.2 m on the far half (low camera: the far half spans ~25 px). Frame checks suggest part of the near-half offset is SwingVision's: our point sits on the ball at contact.
