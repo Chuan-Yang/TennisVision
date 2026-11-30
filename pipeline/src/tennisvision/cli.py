@@ -126,14 +126,15 @@ def analyze(
 
         wnet = wasb.load_wasb(weights)
 
-        def detect(c: FrameCache, _bg: np.ndarray) -> np.ndarray:
-            return wasb.detect_ball(c, wnet)
+        def detect(c: FrameCache, _bg: np.ndarray, calib: object) -> np.ndarray:
+            options = wasb.default_options(calib, c.index.width, c.index.height)
+            return wasb.detect_ball(c, wnet, options=options)
     else:
         from tennisvision import tracknet
 
         tnet = tracknet.load_tracknet(weights)
 
-        def detect(c: FrameCache, bg: np.ndarray) -> np.ndarray:
+        def detect(c: FrameCache, bg: np.ndarray, _calib: object) -> np.ndarray:
             return tracknet.detect_ball(c, tnet, bg)
 
     cache = extract_frames(video, data_dir() / "cache")

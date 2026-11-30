@@ -72,7 +72,7 @@ class Analysis:
         return asdict(self)
 
 
-BallDetector = Callable[[FrameCache, np.ndarray], np.ndarray]
+BallDetector = Callable[[FrameCache, np.ndarray, CourtCalibration], np.ndarray]
 
 
 def run(
@@ -83,7 +83,7 @@ def run(
     video_path: Path | None = None,
     progress: Callable[[str], None] = lambda _: None,
 ) -> Analysis:
-    """`detect_ball(cache, background_bgr)` returns per-frame (x, y, ...) with NaN rows."""
+    """`detect_ball(cache, background_bgr, calib)` returns per-frame (x, y, ...), NaN rows."""
     out_dir.mkdir(parents=True, exist_ok=True)
     progress("calibrating court")
     backgrounds = video_backgrounds(cache)
@@ -93,26 +93,51 @@ def run(
     cv2.imwrite(str(out_dir / "court_overlay.jpg"), draw_calibration(background, calib))
 
     progress("detecting ball")
-    raw = detect_ball(cache, background)
+    raw = detect_ball(cache, background, calib)
+    analysis, xy, events = analyze_track(
+        cache, calib, raw, video_path=video_path, progress=progress
+    )
+    np.save(out_dir / "ball_xy.npy", xy)
+    (out_dir / "analysis.json").write_text(json.dumps(analysis.as_dict(), indent=2))
+    (out_dir / "predictions.labels.json").write_text(
+        to_labelset(cache, xy, events).model_dump_json(indent=2, exclude_none=True)
+    )
+    cv2.imwrite(str(out_dir / "bounces.png"), draw_bounce_map(analysis.bounces))
+    return analysis
+
+
+def analyze_track(
+    cache: FrameCache,
+    calib: CourtCalibration,
+    raw: np.ndarray,
+    *,
+    video_path: Path | None = None,
+    audio_hits: tuple[list[float], float] | None = None,
+    progress: Callable[[str], None] = lambda _: None,
+) -> tuple[Analysis, np.ndarray, list[BallEvent]]:
+    """Everything after ball detection: events, hits, bounces, rallies, speeds.
+
+    `audio_hits` (times, offset) can be passed to skip re-reading the audio.
+    """
     cell = max(1, round(4 * cache.index.width / REFERENCE_WIDTH))
     xy = clean_track(raw[:, :2], region_of_interest(calib), cell_px=cell)
-    np.save(out_dir / "ball_xy.npy", xy)
 
     progress("finding bounces and hits")
     events = detect_events_scaled(xy, cache.index.width)
-    audio_hits: list[float] = []
+    hits_t: list[float] = []
     av_offset: float | None = None
-    if video_path is not None:
+    found = audio_hits
+    if found is None and video_path is not None:
         progress("listening for racket hits")
         found = detect_hits(
             video_path, [cache.index.timestamps[e.frame] for e in events if e.kind == "hit"]
         )
-        if found is not None:
-            audio_hits, av_offset = found
-            events = refine_with_audio_hits(
-                events, xy, audio_hits, cache.index.timestamps, cache.index.width
-            )
-    analysis = build_analysis(cache, calib, xy, events, audio_hits)
+    if found is not None:
+        hits_t, av_offset = found
+        events = refine_with_audio_hits(
+            events, xy, hits_t, cache.index.timestamps, cache.index.width
+        )
+    analysis = build_analysis(cache, calib, xy, events, hits_t)
     analysis.audio_av_offset_s = None if av_offset is None else round(av_offset, 3)
     analysis.rallies = rallies_for(analysis, cache.index.timestamps)
     camera = _camera_or_none(calib)
@@ -125,12 +150,7 @@ def run(
         )
         analysis.bounces = attach_shots(analysis.bounces, analysis.shots)
         analysis.bounces = add_unreturned_net_balls(analysis, xy, camera, cache.index.timestamps)
-    (out_dir / "analysis.json").write_text(json.dumps(analysis.as_dict(), indent=2))
-    (out_dir / "predictions.labels.json").write_text(
-        to_labelset(cache, xy, events).model_dump_json(indent=2, exclude_none=True)
-    )
-    cv2.imwrite(str(out_dir / "bounces.png"), draw_bounce_map(analysis.bounces))
-    return analysis
+    return analysis, xy, events
 
 
 def rallies_for(analysis: Analysis, timestamps: list[float]) -> list[Rally]:

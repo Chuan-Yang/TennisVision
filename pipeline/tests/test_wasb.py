@@ -70,3 +70,61 @@ def test_first_bounces_only() -> None:
     hits = [Hit(130, 4.3, 0, 0)]
     kept = first_bounces_only(bounces, hits)
     assert [b.t for b in kept] == [1.0, 2.4, 4.0, 4.5]
+
+
+class _FakeModel:
+    """Returns logits with one hot spot at a fixed network-resolution pixel."""
+
+    def __init__(self, x: int, y: int):
+        self.x, self.y = x, y
+        self.calls = 0
+
+    def __call__(self, batch: torch.Tensor) -> dict[int, torch.Tensor]:
+        self.calls += 1
+        out = torch.full((batch.shape[0], 3, wasb.IN_H, wasb.IN_W), -10.0)
+        out[:, :, self.y - 1 : self.y + 2, self.x - 1 : self.x + 2] = 10.0
+        return {0: out}
+
+
+def test_detect_ball_maps_back_to_original_pixels(cache) -> None:  # type: ignore[no-untyped-def]
+    net = wasb.LoadedWASB(_FakeModel(256, 144), torch.device("cpu"))  # type: ignore[arg-type]
+    out = wasb.detect_ball(cache, net)
+    w, h = cache.index.width, cache.index.height
+    assert not np.isnan(out[:, 0]).any()
+    assert out[0, :2] == pytest.approx((256 * w / wasb.IN_W, 144 * h / wasb.IN_H), abs=0.5)
+
+
+def test_overlapping_windows_and_flip_run_more_passes(cache) -> None:  # type: ignore[no-untyped-def]
+    # Centered spot: unchanged by the horizontal flip, like a real model's output would be.
+    base = _FakeModel(256, 100)
+    wasb.detect_ball(cache, wasb.LoadedWASB(base, torch.device("cpu")))  # type: ignore[arg-type]
+    model = _FakeModel(256, 100)
+    out = wasb.detect_ball(
+        cache,
+        wasb.LoadedWASB(model, torch.device("cpu")),  # type: ignore[arg-type]
+        options=wasb.DetectOptions(step=1, flip=True),
+    )
+    assert model.calls > 2 * base.calls
+    assert not np.isnan(out[:, 0]).any()
+
+
+def test_crop_pass_detections_land_inside_crop(cache) -> None:  # type: ignore[no-untyped-def]
+    region = (10, 8, 58, 35)
+    net = wasb.LoadedWASB(_FakeModel(256, 144), torch.device("cpu"))  # type: ignore[arg-type]
+    candidates: list[list[tuple[float, float, float]]] = [
+        [] for _ in range(cache.index.frame_count)
+    ]
+    wasb._detect_region(
+        cache, net, region, wasb.DetectOptions(), candidates, batch_size=4, progress=lambda _: None
+    )
+    x, y, _ = candidates[0][0]
+    assert (x, y) == pytest.approx((10 + 256 * 48 / wasb.IN_W, 8 + 144 * 27 / wasb.IN_H), abs=0.5)
+
+
+def test_far_court_crop_is_16_by_9_inside_frame() -> None:
+    from test_speed import calibration_of, true_camera
+
+    x0, y0, x1, y1 = wasb.far_court_crop(calibration_of(true_camera()), 1280, 720)
+    assert 0 <= x0 < x1 <= 1280 and 0 <= y0 < y1 <= 720
+    assert (x1 - x0) / (y1 - y0) == pytest.approx(16 / 9, rel=0.02)
+    assert (x1 - x0) < 1280

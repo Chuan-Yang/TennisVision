@@ -51,10 +51,11 @@ class PipelineRunner:
         cache = extract_frames(video, self.cache_dir)
         net = self._detector()
 
-        def detect(c, _bg):  # type: ignore[no-untyped-def]
+        def detect(c, _bg, calib):  # type: ignore[no-untyped-def]
             return wasb.detect_ball(
                 c,
                 net,
+                options=wasb.default_options(calib, c.index.width, c.index.height),
                 progress=lambda done, total: step("detect", done / max(total, 1), "tracking ball"),
             )
 

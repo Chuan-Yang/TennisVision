@@ -117,3 +117,70 @@ def test_reanalyze_requeues(tmp_path: Path) -> None:
         client.app.state.worker.wait_idle()  # type: ignore[attr-defined]
         assert client.get(f"/api/sessions/{sid}").json()["status"] == "done"
     assert len(runner.calls) == 2
+
+
+def test_token_auth_and_cors(tmp_path: Path) -> None:
+    settings = Settings(
+        data_dir=tmp_path,
+        weights=tmp_path / "w",
+        token="s3cret",
+        cors_origins=("https://tv.example.vercel.app",),
+    )
+    with TestClient(create_app(settings, runner=FakeRunner())) as client:
+        assert client.get("/api/health").json() == {"ok": True, "auth_required": True}
+        r = client.get("/api/sessions", headers={"Origin": "https://tv.example.vercel.app"})
+        assert r.status_code == 401
+        assert r.headers["access-control-allow-origin"] == "https://tv.example.vercel.app"
+        assert (
+            client.get("/api/sessions", headers={"Authorization": "Bearer nope"}).status_code == 401
+        )
+        assert (
+            client.get("/api/sessions", headers={"Authorization": "Bearer s3cret"}).status_code
+            == 200
+        )
+        assert client.get("/api/status?token=s3cret").status_code == 200
+        pre = client.options(
+            "/api/sessions",
+            headers={
+                "Origin": "https://tv.example.vercel.app",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+        assert pre.status_code == 200
+        other = client.get("/api/sessions", headers={"Origin": "https://evil.example"})
+        assert "access-control-allow-origin" not in other.headers
+
+
+def test_chunked_upload(tmp_path: Path) -> None:
+    runner = FakeRunner()
+    settings = Settings(data_dir=tmp_path, weights=tmp_path / "w", chunk_bytes=4)
+    data = b"0123456789"
+    with TestClient(create_app(settings, runner=runner)) as client:
+        r = client.post(
+            "/api/uploads", json={"filename": "big.mp4", "size": len(data), "title": "Big"}
+        )
+        assert r.status_code == 201
+        up = r.json()
+        assert (up["chunk_bytes"], up["chunks"]) == (4, 3)
+        uid = up["upload_id"]
+        assert client.post(f"/api/uploads/{uid}/complete").status_code == 400
+        for i in (2, 0, 1):
+            chunk = data[i * 4 : (i + 1) * 4]
+            assert client.put(f"/api/uploads/{uid}/chunks/{i}", content=chunk).status_code == 204
+        assert client.put(f"/api/uploads/{uid}/chunks/1", content=b"xx").status_code == 400
+        assert client.put(f"/api/uploads/{uid}/chunks/9", content=b"xxxx").status_code == 400
+        s = client.post(f"/api/uploads/{uid}/complete")
+        assert s.status_code == 201
+        assert s.json()["title"] == "Big"
+        client.app.state.worker.wait_idle()  # type: ignore[attr-defined]
+    assert runner.calls[0].read_bytes() == data
+    assert not any((tmp_path / "uploads").iterdir())
+
+
+def test_chunked_upload_rejects_bad_requests(tmp_path: Path) -> None:
+    with make_client(tmp_path, FakeRunner()) as client:
+        assert client.post("/api/uploads", json={"filename": "a.txt", "size": 5}).status_code == 415
+        assert client.post("/api/uploads", json={"filename": "a.mp4", "size": 0}).status_code == 413
+        assert client.put("/api/uploads/../../etc/chunks/0", content=b"x").status_code == 404
+        assert client.post("/api/uploads/doesnotexist/complete").status_code == 404

@@ -160,40 +160,154 @@ class OnlineTracker:
         return best
 
 
+@dataclass(frozen=True)
+class DetectOptions:
+    """Inference settings.
+
+    step: window stride; 3 = each frame seen once (WASB default), 1 = every frame seen in
+        three overlapping windows with the heatmaps averaged.
+    threshold: heatmap level for a detection.
+    flip: also run on the mirrored frames and average (test-time augmentation).
+    crop: extra pass on this region (x0, y0, x1, y1) in original pixels, e.g. the far
+        court, where the ball is otherwise only a pixel or two at network resolution.
+    """
+
+    step: int = FRAMES
+    threshold: float = SCORE_THRESHOLD
+    flip: bool = False
+    crop: tuple[int, int, int, int] | None = None
+
+
+Region = tuple[int, int, int, int]
+
+
 @torch.no_grad()
 def detect_ball(
     cache: FrameCache,
     net: LoadedWASB,
     *,
+    options: DetectOptions | None = None,
     batch_size: int = 8,
     progress: Callable[[int, int], None] = lambda done, total: None,
 ) -> np.ndarray:
     """Per-frame ball (x, y, score) in original pixels; NaN rows where none."""
+    options = options or DetectOptions()
     n = cache.index.frame_count
-    sx, sy = cache.index.width / IN_W, cache.index.height / IN_H
+    full: Region = (0, 0, cache.index.width, cache.index.height)
+    regions = [full] + ([options.crop] if options.crop else [])
+    candidates: list[list[tuple[float, float, float]]] = [[] for _ in range(n)]
+    total = n * len(regions)
+    for r, region in enumerate(regions):
+        _detect_region(
+            cache,
+            net,
+            region,
+            options,
+            candidates,
+            batch_size=batch_size,
+            progress=lambda done, r=r: progress(r * n + done, total),
+        )
+
     out = np.full((n, 3), np.nan)
     tracker = OnlineTracker()
+    for f in range(n):
+        best = tracker.update(candidates[f])
+        if best is not None:
+            out[f] = best
+    return out
+
+
+def _detect_region(
+    cache: FrameCache,
+    net: LoadedWASB,
+    region: Region,
+    options: DetectOptions,
+    candidates: list[list[tuple[float, float, float]]],
+    *,
+    batch_size: int,
+    progress: Callable[[int], None],
+) -> None:
+    """Accumulate heatmaps per frame over all windows covering it, then extract blobs."""
+    n = cache.index.frame_count
+    x0, y0, x1, y1 = region
+    sx, sy = (x1 - x0) / IN_W, (y1 - y0) / IN_H
+    prepped: dict[int, np.ndarray] = {}
 
     def frame(i: int) -> np.ndarray:
-        img = cv2.imread(str(cache.frame_path(min(i, n - 1))))
-        if img is None:
-            raise FileNotFoundError(cache.frame_path(i))
-        return _prep(img)
+        i = min(i, n - 1)
+        if i not in prepped:
+            img = cv2.imread(str(cache.frame_path(i)))
+            if img is None:
+                raise FileNotFoundError(cache.frame_path(i))
+            prepped[i] = _prep(img[y0:y1, x0:x1])
+            for old in [k for k in prepped if k < i - FRAMES]:
+                del prepped[old]
+        return prepped[i]
 
-    starts = list(range(0, n, FRAMES))
+    sums: dict[int, np.ndarray] = {}
+    counts: dict[int, int] = {}
+
+    def finalize(upto: int) -> None:
+        for f in sorted(k for k in sums if k < upto):
+            heat = sums.pop(f) / counts.pop(f)
+            candidates[f] += [
+                (x0 + x * sx, y0 + y * sy, score)
+                for x, y, score in heatmap_blobs(heat, options.threshold)
+            ]
+
+    starts = list(range(0, n, options.step))
     for b in range(0, len(starts), batch_size):
         chunk = starts[b : b + batch_size]
         batch = np.stack([np.concatenate([frame(s + k) for k in range(FRAMES)]) for s in chunk])
-        logits = net.model(torch.from_numpy(batch).to(net.device))[0]
-        heat = torch.sigmoid(logits).float().cpu().numpy()
-        for s, maps in zip(chunk, heat, strict=True):
+        x = torch.from_numpy(batch).to(net.device)
+        heat = torch.sigmoid(net.model(x)[0])
+        if options.flip:
+            flipped = torch.sigmoid(net.model(torch.flip(x, dims=[3]))[0])
+            heat = (heat + torch.flip(flipped, dims=[3])) / 2
+        maps = heat.float().cpu().numpy()
+        for s, window in zip(chunk, maps, strict=True):
             for k in range(FRAMES):
                 f = s + k
                 if f >= n:
                     break
-                dets = [(x * sx, y * sy, score) for x, y, score in heatmap_blobs(maps[k])]
-                best = tracker.update(dets)
-                if best is not None:
-                    out[f] = best
-        progress(min(chunk[-1] + FRAMES, n), n)
-    return out
+                sums[f] = sums.get(f, 0) + window[k]
+                counts[f] = counts.get(f, 0) + 1
+        next_start = starts[b + batch_size] if b + batch_size < len(starts) else n
+        finalize(next_start)
+        progress(min(next_start, n))
+    finalize(n)
+
+
+def far_court_crop(calib: object, width: int, height: int, *, margin_px: int = 40) -> Region:
+    """16:9 region around the far half of the court and the air above it."""
+    from tennisvision.camera import camera_from_calibration
+
+    cam = camera_from_calibration(calib)  # type: ignore[arg-type]
+    pts = np.array(
+        [[x, y, z] for x in (-7.0, 7.0) for y in (-1.0, 14.0) for z in (0.0, 3.5)], float
+    )
+    uv = cam.project(pts)
+    lo_x, hi_x = uv[:, 0].min() - margin_px, uv[:, 0].max() + margin_px
+    lo_y, hi_y = uv[:, 1].min() - margin_px, uv[:, 1].max() + margin_px
+    w = max(hi_x - lo_x, (hi_y - lo_y) * 16 / 9)
+    w = min(w, width)
+    h = min(w * 9 / 16, height)
+    w = h * 16 / 9
+    cx, cy = (lo_x + hi_x) / 2, (lo_y + hi_y) / 2
+    xa = int(np.clip(cx - w / 2, 0, width - w))
+    ya = int(np.clip(cy - h / 2, 0, height - h))
+    return xa, ya, int(xa + w), int(ya + h)
+
+
+def default_options(calib: object, width: int, height: int) -> DetectOptions:
+    """Recommended settings: an extra pass on the zoomed-in far court.
+
+    On the reference session (vs SwingVision) it raised far-half bounces found from 9 to
+    12 (720p) and 8 to 13 (1080p) and shots with a speed from ~15 to ~20, at ~2x the
+    detection time. Overlapping windows, flip averaging and lower thresholds did not
+    help consistently.
+    """
+    try:
+        return DetectOptions(crop=far_court_crop(calib, width, height))
+    except ValueError:
+        return DetectOptions()
