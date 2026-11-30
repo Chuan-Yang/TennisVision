@@ -92,6 +92,44 @@ def label(
     uvicorn.run(api, host=host, port=port, log_level="warning")
 
 
+DEFAULT_TRACKNET = Path("data/models/tracknetv3/ckpts/TrackNet_best.pt")
+
+
+@app.command()
+def analyze(
+    video: VideoArg,
+    weights: Annotated[Path, typer.Option(help="TrackNetV3 checkpoint")] = DEFAULT_TRACKNET,
+    swingvision: Annotated[
+        Path | None, typer.Option(help="SwingVision extraction JSON to compare against")
+    ] = None,
+) -> None:
+    """Court calibration, ball tracking, and bounce map for a video."""
+    from tennisvision.analyze import compare_with_swingvision, run
+    from tennisvision.tracknet import detect_ball, load_tracknet
+
+    if not weights.exists():
+        typer.echo(f"error: TrackNet weights not found at {weights}", err=True)
+        raise typer.Exit(1)
+    cache = extract_frames(video, data_dir() / "cache")
+    net = load_tracknet(weights)
+    out_dir = data_dir() / "analysis" / video.stem
+    result = run(
+        cache,
+        lambda c, bg: detect_ball(c, net, bg),
+        out_dir,
+        progress=lambda s: typer.echo(f"  {s}..."),
+    )
+    near = sum(b.half == "near" for b in result.bounces)
+    typer.echo(
+        f"ball in {result.ball_frames}/{result.frame_count} frames; "
+        f"{len(result.bounces)} bounces ({near} near half, {len(result.bounces) - near} far half), "
+        f"{len(result.hits)} hits; court fit {result.calibration_residual_px:.2f}px\n-> {out_dir}"
+    )
+    if swingvision is not None:
+        cmp = compare_with_swingvision(result, json.loads(swingvision.read_text()))
+        typer.echo("vs SwingVision: " + json.dumps(cmp))
+
+
 @app.command("swingvision")
 def swingvision_cmd(
     swingvision_video: VideoArg,

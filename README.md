@@ -26,6 +26,16 @@ mise exec -- uv run --project pipeline tv swingvision <swingvision.mp4> <origina
 
 Videos, frame caches, and labels live in `data/` (gitignored). Override with `TV_DATA_DIR`.
 
+## Analysis (M1: court + ball + bounces)
+
+```bash
+mise exec -- uv run --project pipeline tv analyze <video> [--swingvision data/labels/<stem>.swingvision.json]
+```
+
+Writes `data/analysis/<stem>/`: `court.json` + `court_overlay.jpg` (automatic court calibration), `ball_xy.npy`, `analysis.json` (bounces in court meters, hits), `bounces.png` (bounce map), and `predictions.labels.json` (open with `tv label <video> --labels ...` to correct).
+
+Ball detection uses [TrackNetV3](https://github.com/qaz812345/TrackNetV3) (MIT, code and checkpoints). Download their checkpoint zip from the README's Google Drive link and unzip so that `data/models/tracknetv3/ckpts/TrackNet_best.pt` exists. Checkpoints load with `weights_only=True`. The pretrained model is badminton-trained: near-court tennis bounces work, far-court ones are mostly missed until fine-tuned.
+
 ## Tests
 
 ```bash

@@ -10,6 +10,7 @@ dependencies = [
     "opencv-python-headless>=5.1.0.95",
     "pillow>=10.4",
     "pydantic>=2.7",
+    "torch>=2.15.0",
     "typer>=0.12",
     "uvicorn>=0.30",
 ]

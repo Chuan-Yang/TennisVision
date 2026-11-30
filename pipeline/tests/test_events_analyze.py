@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from tennisvision.analyze import Analysis, Bounce, Hit, compare_with_swingvision, draw_bounce_map
+from tennisvision.events import clean_track, detect_events, segments
+from tennisvision.tracknet import TrackNet, heatmap_location, load_tracknet
+
+
+def trajectory(n: int = 80) -> np.ndarray:
+    """Ball falls, bounces at frame 30 (loses speed), then is hit at frame 55 (gains speed)."""
+    xy = np.full((n, 2), np.nan)
+    for f in range(n):
+        if f <= 30:
+            xy[f] = (300 + 4 * f, 200 + 0.25 * f**2 + 2 * f)
+        elif f <= 55:
+            t = f - 30
+            xy[f] = (420 + 3 * t, 485 - 9 * t + 0.25 * t**2)
+        else:
+            t = f - 55
+            xy[f] = (495 - 8 * t, 418.75 - 16 * t + 0.25 * t**2)
+    return xy
+
+
+def test_detect_events_bounce_then_hit() -> None:
+    events = detect_events(trajectory())
+    kinds = [(e.kind, e.frame) for e in events]
+    assert [k for k, _ in kinds] == ["bounce", "hit"]
+    bounce, hit = events
+    assert abs(bounce.frame - 30) <= 1
+    assert (bounce.x, bounce.y) == pytest.approx((420, 485), abs=6)
+    assert abs(hit.frame - 55) <= 1
+    assert bounce.speed_ratio < 1 < hit.speed_ratio
+
+
+def test_detect_events_ignores_smooth_flight() -> None:
+    f = np.arange(40)
+    xy = np.c_[100 + 5 * f, 300 - 10 * f + 0.3 * f**2]
+    assert detect_events(xy) == []
+
+
+def test_segments_split_on_gaps_and_jumps() -> None:
+    xy = np.full((40, 2), np.nan)
+    xy[0:10] = np.c_[np.arange(10) * 5.0, np.zeros(10)]
+    xy[20:30] = np.c_[np.arange(10) * 5.0, np.zeros(10)]
+    xy[30:40] = np.c_[np.arange(10) * 5.0 + 500, np.zeros(10)]
+    assert [(s[0], s[-1]) for s in segments(xy)] == [(0, 9), (20, 29), (30, 39)]
+
+
+def test_clean_track_drops_static_and_outside_roi() -> None:
+    xy = np.full((100, 2), np.nan)
+    xy[:60] = (50.0, 50.0)
+    xy[60:] = np.c_[200 + np.arange(40) * 6.0, np.full(40, 100.0)]
+    roi = np.ones((300, 600), bool)
+    roi[:, 400:] = False
+    cleaned = clean_track(xy, roi)
+    assert np.isnan(cleaned[:60]).all()
+    kept = ~np.isnan(cleaned[60:, 0])
+    assert kept.sum() == sum(200 + i * 6 < 400 for i in range(40))
+
+
+def bounce(frame: int, x: float, y: float) -> Bounce:
+    return Bounce(frame, frame / 30, 0, 0, x, y, "far" if y > 0 else "near", True)
+
+
+def test_compare_with_swingvision() -> None:
+    analysis = Analysis(
+        video_id="v",
+        calibration_residual_px=0.5,
+        ball_frames=10,
+        frame_count=100,
+        bounces=[bounce(10, 0, -5), bounce(50, 1, 8), bounce(90, 0, 0)],
+        hits=[Hit(5, 0.1, 0, 0)],
+    )
+    sv = {
+        "shots": [
+            {"hit_orig_frame": 4, "bounce": {"orig_frame": 12, "court_x": 0, "court_y": -6}},
+            {"hit_orig_frame": 40, "bounce": {"orig_frame": 52, "court_x": 1, "court_y": 9}},
+            {"hit_orig_frame": 60, "bounce": {"orig_frame": 70, "court_x": 2, "court_y": 7}},
+        ]
+    }
+    cmp = compare_with_swingvision(analysis, sv)
+    assert cmp["bounces_matched"] == 2
+    assert cmp["bounce_distance_m_median"] == 1.0
+    assert cmp["near_half"] == {"swingvision": 1, "matched": 1}
+    assert cmp["far_half"] == {"swingvision": 2, "matched": 1}
+    assert cmp["hits_matched"] == 1
+
+
+def test_draw_bounce_map() -> None:
+    img = draw_bounce_map([bounce(1, 0, 5), bounce(2, 6, -3)])
+    assert img.ndim == 3 and img.shape[2] == 3
+
+
+def test_heatmap_location() -> None:
+    heat = np.zeros((288, 512), np.float32)
+    assert heatmap_location(heat) is None
+    heat[100:105, 200:205] = 0.9
+    heat[10:12, 10:12] = 0.8
+    x, y, conf = heatmap_location(heat)  # type: ignore[misc]
+    assert (x, y) == pytest.approx((202.5, 102.5))
+    assert conf == pytest.approx(0.9)
+
+
+def test_tracknet_shapes_and_safe_loading(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    model = TrackNet(in_dim=27, out_dim=8)
+    out = model(torch.zeros(1, 27, 32, 64))
+    assert out.shape == (1, 8, 32, 64)
+    path = tmp_path / "ck.pt"
+    torch.save(
+        {"model": model.state_dict(), "param_dict": {"seq_len": 8, "bg_mode": "concat"}}, path
+    )
+    net = load_tracknet(path, torch.device("cpu"))
+    assert net.seq_len == 8
+    torch.save(
+        {"model": model.state_dict(), "param_dict": {"seq_len": 8, "bg_mode": "subtract"}}, path
+    )
+    with pytest.raises(ValueError, match="bg_mode"):
+        load_tracknet(path, torch.device("cpu"))
