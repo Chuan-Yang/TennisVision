@@ -83,6 +83,9 @@ class Storage:
     def upload(self, src: Path, key: str, content_type: str) -> None:
         self._s3.upload_file(str(src), self.bucket, key, ExtraArgs={"ContentType": content_type})
 
+    def delete(self, key: str) -> None:
+        self._s3.delete_object(Bucket=self.bucket, Key=key)
+
     def abort_upload(self, key: str, upload_id: str) -> None:
         self._s3.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
 

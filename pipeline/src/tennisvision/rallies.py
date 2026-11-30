@@ -109,6 +109,7 @@ def export_segments(
     *,
     codec: str = "h264_videotoolbox",
     bit_rate: int = 8_000_000,
+    max_height: int | None = None,
     progress: Callable[[float], None] = lambda frac: None,
 ) -> None:
     """Write the given [start, end) time ranges of a video, back to back, with audio.
@@ -141,7 +142,15 @@ def export_segments(
             vout = dst.add_stream(codec, rate=rate)
         except (av.FFmpegError, ValueError):  # type: ignore[attr-defined]
             vout = dst.add_stream("libx264", rate=rate)
-        vout.width, vout.height = vin.codec_context.width, vin.codec_context.height
+        from tennisvision.video import rotation_of, upright_array, upright_size
+
+        rotation = rotation_of(video_path)
+        width, height = upright_size(vin.codec_context.width, vin.codec_context.height, rotation)
+        if max_height is not None:
+            from tennisvision.playback import scaled_size
+
+            width, height = scaled_size(width, height, max_height)
+        vout.width, vout.height = width, height
         vout.pix_fmt = "yuv420p"
         vout.bit_rate = bit_rate
         # Millisecond clocks: phone video has a variable frame rate, and a nominal-fps
@@ -172,7 +181,11 @@ def export_segments(
                 if ms <= last_video_ms:
                     continue
                 last_video_ms = ms
-                frame = frame.reformat(format="yuv420p")
+                if rotation:
+                    frame = av.VideoFrame.from_ndarray(
+                        upright_array(frame.to_ndarray(format="rgb24"), rotation), format="rgb24"
+                    )
+                frame = frame.reformat(width=width, height=height, format="yuv420p")
                 frame.pts = ms
                 frame.time_base = Fraction(1, 1000)
                 for packet in vout.encode(frame):

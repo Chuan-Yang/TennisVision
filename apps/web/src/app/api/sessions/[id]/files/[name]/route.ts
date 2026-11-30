@@ -17,6 +17,7 @@ export const GET = route(async (req: Request, ctx: RouteContext<"/api/sessions/[
   } else {
     throw new HttpError(404, "File not found.");
   }
-  const url = await presignDownload(key, download ? (name === "video" ? row.filename : name) : undefined);
+  const videoName = row.filename.replace(/\.[^.]+$/, "") + key.slice(key.lastIndexOf("."));
+  const url = await presignDownload(key, download ? (name === "video" ? videoName : name) : undefined);
   return Response.redirect(url, 302);
 });

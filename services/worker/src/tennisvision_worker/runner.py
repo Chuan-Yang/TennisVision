@@ -11,10 +11,12 @@ from tennisvision_worker.worker import Progress
 # Share of the progress bar for each step (frame decode, detection, the rest, exports).
 _STEPS = {
     "frames": (0.0, 0.10),
-    "detect": (0.10, 0.80),
-    "events": (0.80, 0.85),
-    "export": (0.85, 1.0),
+    "detect": (0.10, 0.75),
+    "events": (0.75, 0.80),
+    "export": (0.80, 0.90),
 }
+EXPORT_HEIGHT = 720
+EXPORT_BIT_RATE = 2_000_000
 
 
 class PipelineRunner:
@@ -75,6 +77,8 @@ class PipelineRunner:
                     video,
                     [(r.start_t, r.end_t) for r in chosen],
                     out_dir / name,
+                    max_height=EXPORT_HEIGHT,
+                    bit_rate=EXPORT_BIT_RATE,
                     progress=lambda f, i=i: step(
                         "export", (i + f) / len(targets), "cutting videos"
                     ),
