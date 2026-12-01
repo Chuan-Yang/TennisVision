@@ -53,9 +53,6 @@ export interface Session {
 export interface Bounce {
   frame: number;
   t: number;
-  /** Pixel where the ball touched the court, in the analyzed frames (-1 for nets). */
-  img_x?: number | null;
-  img_y?: number | null;
   court_x: number;
   court_y: number;
   half: "near" | "far";
