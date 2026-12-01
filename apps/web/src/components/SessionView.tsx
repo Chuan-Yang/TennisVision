@@ -22,7 +22,7 @@ export default function SessionView({ id }: { id: string }) {
   const [session, setSession] = useState<Session | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [overlays, setOverlays] = useState<Overlays>({ minimap: true, shotCard: true, rally: true });
+  const [overlays, setOverlays] = useState<Overlays>({ marks: true, minimap: true, shotCard: true, rally: true });
   // Position in the start-sorted rally list shown on the side map; null = whole session.
   const [selected, setSelected] = useState<number | null>(null);
   const player = useRef<PlayerHandle>(null);
@@ -89,6 +89,7 @@ export default function SessionView({ id }: { id: string }) {
             <div className="flex flex-wrap gap-2 text-sm">
               {(
                 [
+                  ["marks", "Bounce marks"],
                   ["minimap", "Bounce map"],
                   ["shotCard", "Shot speed"],
                   ["rally", "Rally"],

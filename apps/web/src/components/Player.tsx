@@ -8,6 +8,7 @@ import { rallyAt, sortedRallies } from "@/lib/rallies";
 import { PLAYER_COLOR, PLAYER_LABEL, speedColor } from "@/lib/stats";
 
 export interface Overlays {
+  marks: boolean;
   minimap: boolean;
   shotCard: boolean;
   rally: boolean;
@@ -25,6 +26,12 @@ interface Props {
 
 const SHOT_CARD_S = 2.5;
 const FRESH_BOUNCE_S = 1.2;
+const MARK_S = 1.5;
+const MARK_FADE_S = 0.5;
+const IN_COLOR = "#e4ff3a";
+const OUT_COLOR = "#ff5a4f";
+const MIN_CAMERA_M = 0.5;
+const MAX_CAMERA_M = 15;
 
 /** Video with overlays drawn on a canvas each frame from the analysis JSON. */
 const Player = forwardRef<PlayerHandle, Props>(function Player({ src, analysis, overlays }, ref) {
@@ -105,7 +112,74 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.roundRect(x, y, w, h, r);
 }
 
+/** Size of the frames the pipeline analyzed, whose pixels the bounces are in. */
+function analyzedSize(a: Analysis): { width: number; height: number } | null {
+  const s = a.setup ?? a.video;
+  return s && s.width > 0 && s.height > 0 ? { width: s.width, height: s.height } : null;
+}
+
+/** A court fit that puts the camera where no tripod is: the bounce pixels can't be trusted. */
+function courtFitLooksWrong(a: Analysis): boolean {
+  const h = a.setup?.camera_height_m;
+  return h == null || h < MIN_CAMERA_M || h > MAX_CAMERA_M;
+}
+
+/**
+ * A ring on the court where the ball was seen touching it, for a moment after each bounce.
+ * Extra to the bounce map, which stays the record: bounces the camera did not see
+ * (predicted) or that we cannot place in the picture simply get no ring.
+ */
+function drawBounceMarks(ctx: CanvasRenderingContext2D, box: Box, t: number, a: Analysis) {
+  const size = analyzedSize(a);
+  if (!size || courtFitLooksWrong(a) || Math.abs(size.width / size.height - box.w / box.h) > 0.02) return;
+  const sx = box.w / size.width;
+  const sy = box.h / size.height;
+  for (const b of a.bounces) {
+    if (b.t > t) break;
+    const age = t - b.t;
+    if (age > MARK_S || b.result === "net" || b.predicted) continue;
+    if (b.img_x == null || b.img_y == null || b.img_x < 0 || b.img_y < 0) continue;
+    if (b.img_x > size.width || b.img_y > size.height) continue;
+    const x = box.x + b.img_x * sx;
+    const y = box.y + b.img_y * sy;
+    // Perspective: rings shrink and flatten toward the far baseline.
+    const depth = Math.min(1, Math.max(0, b.img_y / size.height));
+    const rx = box.w * (0.008 + 0.014 * depth) * (1 + 0.6 * Math.max(0, 1 - age / 0.25));
+    const ry = rx * (0.3 + 0.2 * depth);
+    const out = b.result === "out";
+    const color = out ? OUT_COLOR : IN_COLOR;
+    const alpha = age > MARK_S - MARK_FADE_S ? (MARK_S - age) / MARK_FADE_S : 1;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    const width = Math.max(2, box.w * 0.0025);
+    ctx.strokeStyle = "rgba(0,0,0,0.55)";
+    ctx.lineWidth = width + 2;
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke();
+    if (!out) {
+      ctx.globalAlpha = alpha * 0.3;
+      ctx.fillStyle = color;
+      ctx.fill();
+    } else {
+      ctx.globalAlpha = alpha;
+      ctx.font = `700 ${Math.max(11, Math.round(box.w * 0.013))}px system-ui, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(0,0,0,0.6)";
+      ctx.strokeText("OUT", x, y - ry - 4);
+      ctx.fillStyle = OUT_COLOR;
+      ctx.fillText("OUT", x, y - ry - 4);
+    }
+    ctx.restore();
+  }
+}
+
 function drawOverlays(ctx: CanvasRenderingContext2D, box: Box, t: number, a: Analysis, show: Overlays) {
+  if (show.marks) drawBounceMarks(ctx, box, t, a);
   const pad = Math.max(8, box.w * 0.012);
   const mapW = Math.max(90, box.w * 0.11);
   const mapH = mapW * 1.75;
