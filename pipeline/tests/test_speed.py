@@ -102,3 +102,23 @@ def test_short_ball_on_own_side_after_alternation_is_a_net_ball() -> None:
     assert (first.hitter, first.result) == ("near", "in")
     assert (second.hitter, second.result) == ("far", "net")
     assert second.bounce_y == 0.0
+
+
+def test_ball_landing_on_the_receivers_own_side_is_a_net_ball() -> None:
+    # The ball bounces on the far side, the far player hits it, and it lands on the far
+    # side again: it never crossed, so it hit the net. No previous shot is needed.
+    cam = true_camera()
+    xy = np.full((300, 2), np.nan)
+    landings = [landing(cam, 1.0, 0.5, 7.0), landing(cam, 2.4, 1.0, 2.0)]
+    (shot,) = shot_speeds([(1.6, 48)], landings, xy, cam)
+    assert (shot.hitter, shot.result) == ("far", "net")
+
+
+def test_an_old_landing_does_not_decide_the_hitter() -> None:
+    # 2.8 s between the landing and the hit: events in between were missed, so the
+    # hitter is unknown and a short landing stays a normal landing.
+    cam = true_camera()
+    xy = np.full((300, 2), np.nan)
+    landings = [landing(cam, 1.0, 0.5, -7.0), landing(cam, 4.6, 1.0, -2.5)]
+    (shot,) = shot_speeds([(3.8, 114)], landings, xy, cam)
+    assert shot.result == "in"

@@ -24,8 +24,10 @@ STEP_S = 1 / 120
 
 MIN_POINTS = 6
 MIN_SPAN_S = 0.18
-MAX_RUN_GAP_S = 0.15  # longer gaps may hide the bounce; points after one are not used
+MAX_RUN_GAP_S = 0.15  # longer gaps may hide the bounce
 FIT_WINDOW_S = 0.7  # only the flight just before the ball vanished (earlier = maybe the hit)
+MAX_EXTRAPOLATION_S = 0.45  # predictions further past the last sighting were metres off
+MIN_SPEED_KMH = 30.0  # a feed; slower fits were the ball after its bounce
 HIT_MARGIN_S = 0.04
 
 
@@ -77,14 +79,12 @@ def landing_time(
     return float(times[k - 1] + STEP_S * z[k - 1] / (z[k - 1] - z[k]))
 
 
-def _last_run(frames: np.ndarray, ts: np.ndarray) -> np.ndarray:
-    """Trailing run of observations without a long gap: the flight just before the
-    ball disappeared."""
-    if len(frames) < 2:
-        return frames
-    gaps = np.diff(ts[frames])
-    cut = np.flatnonzero(gaps > MAX_RUN_GAP_S)
-    return frames[cut[-1] + 1 :] if len(cut) else frames
+def _runs(frames: np.ndarray, ts: np.ndarray) -> list[np.ndarray]:
+    """Runs of observations split at long gaps, latest first."""
+    if not len(frames):
+        return []
+    cuts = np.flatnonzero(np.diff(ts[frames]) > MAX_RUN_GAP_S) + 1
+    return list(reversed(np.split(frames, cuts)))
 
 
 def predict_landing(
@@ -101,14 +101,40 @@ def predict_landing(
     seen in flight before it disappeared; `after_t` is the previous event (hit or
     landing), so earlier points are never mixed in.
 
+    Each run of sightings is tried, latest first: the bounce may be hidden between two
+    runs (the incoming flight, then the ball rising toward the player), so a run's
+    landing must fall in the gap that follows it.
+
     `near_side_only`: only predict landings on the camera's side. That is where players
     hide bounces, and where tests on seen landings put predictions within ~0.5 m; far
     landings predicted this way were ~3 m off.
     """
     f0, f1 = np.searchsorted(ts, [after_t + HIT_MARGIN_S, next_hit_t - HIT_MARGIN_S])
     seen = np.flatnonzero(~np.isnan(xy[f0:f1, 0])) + f0
-    run = _last_run(seen, ts)
-    run = run[ts[run] >= ts[run[-1]] - FIT_WINDOW_S] if len(run) else run
+    next_start = next_hit_t
+    for run in _runs(seen, ts):
+        found = _land_after_run(
+            xy, ts, camera, run, next_start, next_hit_t, max_rms_px, near_side_only
+        )
+        if found is not None:
+            return found
+        next_start = float(ts[run[0]])
+    return None
+
+
+def _land_after_run(
+    xy: np.ndarray,
+    ts: np.ndarray,
+    camera: Camera,
+    run: np.ndarray,
+    gap_end_t: float,
+    next_hit_t: float,
+    max_rms_px: float,
+    near_side_only: bool,
+) -> PredictedLanding | None:
+    """Fly one run of sightings on to the ground; the landing must fall after the run
+    and before the ball is seen again (`gap_end_t`)."""
+    run = run[ts[run] >= ts[run[-1]] - FIT_WINDOW_S]
     if len(run) < MIN_POINTS or ts[run[-1]] - ts[run[0]] < MIN_SPAN_S:
         return None
     uv = xy[run, :2]
@@ -120,51 +146,39 @@ def predict_landing(
         return None
     side = -1.0 if near_hitter else 1.0
 
-    def fit(start: np.ndarray, end: np.ndarray, span: float) -> tuple[np.ndarray, float]:
-        v_guess = (end - start - 0.5 * G * span**2) / span
-
-        def residual(params: np.ndarray) -> np.ndarray:
-            return (camera.project(fly(params[:3], params[3:], t_obs)) - uv).ravel()
-
-        res = least_squares(
-            residual, np.r_[start, v_guess], loss="soft_l1", f_scale=2.0, max_nfev=200
-        )
-        return res.x, float(np.sqrt(np.mean(residual(res.x) ** 2)))
-
-    def plausible(land: np.ndarray, speed_kmh: float) -> bool:
-        # On the court area, at a real speed, and across the net from the hitter.
-        return (
-            abs(land[0]) < 8.0
-            and abs(land[1]) < LENGTH / 2 + 4.0
-            and speed_kmh < 250
-            and land[1] * side <= 0
-        )
-
-    # The points are the incoming flight before the bounce: fly it on to the ground.
-    landing: tuple[float, np.ndarray, float, float] | None = None
     start = camera.point_on_plane_y(float(uv[0, 0]), float(uv[0, 1]), side * LENGTH / 2)
-    if start is not None:
-        start[2] = float(np.clip(start[2], 0.3, 3.0))
-        span = max(0.4, 0.7 * float(next_hit_t - ts[run[0]]))
-        params, rms = fit(start, np.array([start[0] * 0.5, -side * 6.0, 0.0]), span)
-        p0, v0 = params[:3], params[3:]
-        rising_low = p0[2] < 0.8 and v0[2] > 0.5  # looks like the ball after a bounce
-        t_land = landing_time(p0, v0, float(next_hit_t - ts[run[0]]))
-        if (
-            rms <= max_rms_px
-            and not rising_low
-            and t_land is not None
-            and t_land >= t_obs[-1] - 0.02
-        ):
-            land = fly(p0, v0, np.array([t_land]))[0]
-            if plausible(land, float(np.linalg.norm(v0)) * 3.6):
-                landing = (float(ts[run[0]] + t_land), land, rms, float(np.linalg.norm(v0)) * 3.6)
-
-    # Flying the ball back from the points after a hidden bounce was tried and dropped:
-    # those runs are short (the player hits soon after), and the fits were metres off.
-    if landing is None:
+    if start is None:
         return None
-    t_land_abs, land, rms, speed = landing
+    start[2] = float(np.clip(start[2], 0.3, 3.0))
+    span = max(0.4, 0.7 * float(next_hit_t - ts[run[0]]))
+    end = np.array([start[0] * 0.5, -side * 6.0, 0.0])
+    v_guess = (end - start - 0.5 * G * span**2) / span
+
+    def residual(params: np.ndarray) -> np.ndarray:
+        return (camera.project(fly(params[:3], params[3:], t_obs)) - uv).ravel()
+
+    res = least_squares(residual, np.r_[start, v_guess], loss="soft_l1", f_scale=2.0, max_nfev=200)
+    p0, v0 = res.x[:3], res.x[3:]
+    rms = float(np.sqrt(np.mean(residual(res.x) ** 2)))
+    if rms > max_rms_px or (p0[2] < 0.8 and v0[2] > 0.5):  # low and rising: after a bounce
+        return None
+    t_land = landing_time(p0, v0, float(next_hit_t - ts[run[0]]))
+    if t_land is None:
+        return None
+    t_abs = float(ts[run[0]] + t_land)
+    if not ts[run[-1]] - 0.02 <= t_abs <= min(gap_end_t + 0.05, ts[run[-1]] + MAX_EXTRAPOLATION_S):
+        return None
+    land = fly(p0, v0, np.array([t_land]))[0]
+    speed = float(np.linalg.norm(v0)) * 3.6
+    # On the court area, at a real speed, and across the net from the hitter.
+    if not (
+        abs(land[0]) < 8.0
+        and abs(land[1]) < LENGTH / 2 + 4.0
+        and MIN_SPEED_KMH <= speed < 250
+        and land[1] * side <= 0
+    ):
+        return None
+    t_land_abs = t_abs
     return PredictedLanding(
         t=round(t_land_abs, 3),
         x=round(float(land[0]), 3),

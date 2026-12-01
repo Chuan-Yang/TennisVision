@@ -41,3 +41,8 @@ def test_silence_with_the_ball_in_play_stays_one_rally() -> None:
         [0.0, 1.9, 8.5, 10.4], [1.0, 2.9, 9.5], video_end_t=12, ball_in_play=lambda a, b: True
     )
     assert len(too_long) == 2  # past max_bridged_gap_s it is a break regardless
+
+
+def test_point_over_after_a_vanishing_hit() -> None:
+    split = segment_rallies(HITS, BOUNCES, video_end_t=10, ended_after_t=[1.9])
+    assert [(r.first_event_t, r.last_event_t) for r in split] == [(0.0, 1.9), (2.9, 6.6)]

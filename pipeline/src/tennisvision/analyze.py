@@ -168,8 +168,13 @@ def analyze_track(
         analysis.bounces = attach_shots(analysis.bounces, analysis.shots)
         analysis.bounces = add_unreturned_net_balls(analysis, xy, camera, cache.index.timestamps)
         # Now that landings are called in/out/net, a dead ball ends its rally.
+        vanished = vanished_after_hits(analysis, xy, cache.index.timestamps, analysis.rallies)
         analysis.rallies = rallies_for(
-            analysis, cache.index.timestamps, split_at_dead_balls=True, in_play=in_play
+            analysis,
+            cache.index.timestamps,
+            split_at_dead_balls=True,
+            in_play=in_play,
+            ended_after_t=vanished,
         )
     return analysis, xy, events
 
@@ -253,12 +258,45 @@ def ball_in_play_check(
     return in_play
 
 
+# The ball vanishing right after a hit means the point is over (into the net or out of
+# view) only when the tracker normally sees it: on Session2 (59% of rally frames seen)
+# this marks exactly SwingVision's unseen net ball and a rally end; on a 30 fps
+# low-camera clip (35% seen) the ball vanishes mid-rally all the time.
+VANISH_S = 1.4
+VANISH_MIN_GAP_S = 1.5
+VANISH_MIN_VISIBILITY = 0.5
+
+
+def vanished_after_hits(
+    analysis: Analysis, xy: np.ndarray, timestamps: list[float], rallies: list[Rally]
+) -> list[float]:
+    """Hits after which the ball is not seen at all and nothing happens for a while."""
+    ts = np.asarray(timestamps)
+    seen = ~np.isnan(xy[:, 0])
+    in_rally = np.zeros(len(ts), bool)
+    for r in rallies:
+        in_rally |= (ts >= r.first_event_t) & (ts <= r.last_event_t)
+    if not in_rally.any() or seen[in_rally].mean() < VANISH_MIN_VISIBILITY:
+        return []
+    events = sorted([h.t for h in analysis.hits] + [b.t for b in analysis.bounces])
+    out = []
+    for h in analysis.hits:
+        later = [e for e in events if e > h.t + 0.05]
+        if later and later[0] - h.t < VANISH_MIN_GAP_S:
+            continue
+        window = (ts > h.t + 0.1) & (ts < h.t + VANISH_S)
+        if window.any() and not seen[window].any():
+            out.append(h.t)
+    return out
+
+
 def rallies_for(
     analysis: Analysis,
     timestamps: list[float],
     *,
     split_at_dead_balls: bool = False,
     in_play: Callable[[float, float], bool] | None = None,
+    ended_after_t: list[float] | None = None,
 ) -> list[Rally]:
     return segment_rallies(
         [h.t for h in analysis.hits],
@@ -266,6 +304,7 @@ def rallies_for(
         video_end_t=float(timestamps[-1]),
         dead_ball_t=dead_balls(analysis.bounces) if split_at_dead_balls else (),
         ball_in_play=in_play,
+        ended_after_t=ended_after_t or (),
     )
 
 

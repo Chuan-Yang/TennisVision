@@ -37,6 +37,7 @@ NET_HEIGHT_M = 1.07
 IMPLAUSIBLE_KMH = 120.0
 SHORT_OF_NET_M = 4.0
 ALTERNATION_GAP_S = 3.0
+RECEIVE_WINDOW_S = 1.5
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,9 @@ def shot_speeds(
     The hitter usually follows from where the ball lands (a far-half landing was hit by
     the near player). Net balls break that, so two checks turn a landing into a net
     ball: it implies an impossible speed while its ray crosses the net plane below the
-    tape, or it lands short on the hitter's own side (hitter known from alternation).
+    tape, or it lands short on the hitter's own side. A ball that lands on the side it
+    was hit from never crossed: it hit the net. The hitter is whoever the ball just
+    bounced to (within RECEIVE_WINDOW_S), else the other player from the last shot.
     """
     hits = sorted(hits)
     landings = sorted(landings, key=lambda b: b.t)
@@ -118,8 +121,15 @@ def shot_speeds(
         if landing is None:
             continue
         prev = out[-1] if out else None
+        # Whoever the ball just bounced to hits next (a return comes within ~1 s of the
+        # bounce; an older landing means events were missed); else alternate.
+        received = [
+            b for b in landings if ht - RECEIVE_WINDOW_S <= b.t < ht and abs(b.court_y) > 0.5
+        ]
         alternated: Hitter | None = None
-        if prev is not None and ht - prev.hit_t <= ALTERNATION_GAP_S:
+        if received:
+            alternated = "near" if received[-1].court_y < 0 else "far"
+        elif prev is not None and ht - prev.hit_t <= ALTERNATION_GAP_S:
             alternated = "far" if prev.hitter == "near" else "near"
 
         hitter: Hitter = "near" if landing.court_y > 0 else "far"
