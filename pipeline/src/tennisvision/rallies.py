@@ -40,7 +40,9 @@ def segment_rallies(
     *,
     video_end_t: float,
     dead_ball_t: Sequence[float] = (),
+    ball_in_play: Callable[[float, float], bool] | None = None,
     max_gap_s: float = 3.3,
+    max_bridged_gap_s: float = 5.0,
     min_events: int = 2,
     lead_in_s: float = 1.5,
     tail_s: float = 1.5,
@@ -54,8 +56,12 @@ def segment_rallies(
     with a bounce (the first hit, usually a quiet feed, was not heard). Never fewer
     than the hits or bounces actually detected.
 
-    `dead_ball_t`: landings that end the point (net balls, clear outs). The rally stops
-    there even when the next feed follows quickly.
+    `dead_ball_t`: landings that end the point (net balls). The rally stops there even
+    when the next feed follows quickly.
+
+    `ball_in_play(a, b)`: whether the ball was seen in play between two events. A
+    silence longer than `max_gap_s` (missed hits and bounces) stays inside the rally
+    when it is, up to `max_bridged_gap_s`.
     """
     events = sorted([(t, "hit") for t in hit_t] + [(t, "bounce") for t in bounce_t])
     dead = {round(t, 3) for t in dead_ball_t}
@@ -64,7 +70,13 @@ def segment_rallies(
         ended = (
             bool(groups) and groups[-1][-1][1] == "bounce" and round(groups[-1][-1][0], 3) in dead
         )
-        if groups and not ended and ev[0] - groups[-1][-1][0] <= max_gap_s:
+        gap = ev[0] - groups[-1][-1][0] if groups else float("inf")
+        bridged = (
+            ball_in_play is not None
+            and gap <= max_bridged_gap_s
+            and ball_in_play(groups[-1][-1][0], ev[0])
+        )
+        if groups and not ended and (gap <= max_gap_s or bridged):
             groups[-1].append(ev)
         else:
             groups.append([ev])

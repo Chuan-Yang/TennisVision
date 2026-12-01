@@ -23,7 +23,7 @@ from tennisvision.calibration import (
     video_backgrounds,
 )
 from tennisvision.camera import Camera, camera_from_calibration
-from tennisvision.court import DOUBLES_WIDTH, LENGTH, SINGLES_WIDTH, in_singles_court
+from tennisvision.court import DOUBLES_WIDTH, LENGTH, in_singles_court
 from tennisvision.events import BallEvent, clean_track, detect_events
 from tennisvision.flight import predict_landing
 from tennisvision.frames import FrameCache
@@ -156,7 +156,8 @@ def analyze_track(
         analysis.bounces = add_predicted_landings(
             analysis, xy, camera, cache.index.timestamps, cache.index.width
         )
-    analysis.rallies = rallies_for(analysis, cache.index.timestamps)
+    in_play = ball_in_play_check(xy, cache.index.timestamps, calib)
+    analysis.rallies = rallies_for(analysis, cache.index.timestamps, in_play=in_play)
     if camera is not None:
         analysis.shots = shot_speeds(
             [(h.t, h.frame) for h in analysis.hits],
@@ -167,7 +168,9 @@ def analyze_track(
         analysis.bounces = attach_shots(analysis.bounces, analysis.shots)
         analysis.bounces = add_unreturned_net_balls(analysis, xy, camera, cache.index.timestamps)
         # Now that landings are called in/out/net, a dead ball ends its rally.
-        analysis.rallies = rallies_for(analysis, cache.index.timestamps, split_at_dead_balls=True)
+        analysis.rallies = rallies_for(
+            analysis, cache.index.timestamps, split_at_dead_balls=True, in_play=in_play
+        )
     return analysis, xy, events
 
 
@@ -215,35 +218,54 @@ def add_predicted_landings(
     return sorted(out, key=lambda b: b.t)
 
 
-# An out call closer to the line than this is within our position error (~1 m median
-# against SwingVision), so it does not end the rally on its own.
-CLEAR_OUT_M = 0.3
-
-
-def out_by_m(b: Bounce) -> float:
-    """How far outside the singles court a landing is (0 when inside)."""
-    dx = max(0.0, abs(b.court_x) - SINGLES_WIDTH / 2)
-    dy = max(0.0, abs(b.court_y) - LENGTH / 2)
-    return float(np.hypot(dx, dy))
-
-
 def dead_balls(bounces: list[Bounce]) -> list[float]:
-    """Landings that end the point: net balls and clear outs."""
-    return [
-        b.t
-        for b in bounces
-        if b.result == "net" or (b.result == "out" and out_by_m(b) > CLEAR_OUT_M)
-    ]
+    """Landings that end the point. Only net balls: after an out, players often still
+    play the ball, so an out does not end the rally on its own."""
+    return [b.t for b in bounces if b.result == "net"]
+
+
+# Between rallies the ball is collected or tapped back; in a rally it flies court to
+# court. On Session2 a missed-detections silence inside a rally showed 469 px of
+# vertical travel and 3 net crossings; real breaks at most 201 px.
+IN_PLAY_CROSSINGS = 2
+IN_PLAY_TRAVEL_FRAC = 0.3
+
+
+def ball_in_play_check(
+    xy: np.ndarray, timestamps: list[float], calib: CourtCalibration
+) -> Callable[[float, float], bool]:
+    """`(a, b) -> bool`: was the ball seen flying across the net between two times?"""
+    ts = np.asarray(timestamps)
+    (lx, ly), (rx, ry) = calib.to_image(np.array([[-6.4, 0.0], [6.4, 0.0]]))
+
+    def in_play(a: float, b: float) -> bool:
+        f = np.flatnonzero((ts > a + 0.2) & (ts < b - 0.2))
+        seen = f[~np.isnan(xy[f, 0])]
+        if len(seen) < 2:
+            return False
+        px, py = xy[seen, 0], xy[seen, 1]
+        net_row = ly + (ry - ly) * (px - lx) / (rx - lx)
+        far = (py < net_row).astype(int)
+        crossings = int(np.sum(np.diff(far) != 0))
+        travel = float(np.nanmax(py) - np.nanmin(py))
+        return crossings >= IN_PLAY_CROSSINGS and travel >= IN_PLAY_TRAVEL_FRAC * calib.height
+
+    return in_play
 
 
 def rallies_for(
-    analysis: Analysis, timestamps: list[float], *, split_at_dead_balls: bool = False
+    analysis: Analysis,
+    timestamps: list[float],
+    *,
+    split_at_dead_balls: bool = False,
+    in_play: Callable[[float, float], bool] | None = None,
 ) -> list[Rally]:
     return segment_rallies(
         [h.t for h in analysis.hits],
         [b.t for b in analysis.bounces],
         video_end_t=float(timestamps[-1]),
         dead_ball_t=dead_balls(analysis.bounces) if split_at_dead_balls else (),
+        ball_in_play=in_play,
     )
 
 
