@@ -236,17 +236,27 @@ def _score(
 def _plausible(
     h_court_to_image: np.ndarray, width: int, height: int, min_area_frac: float = 0.08
 ) -> bool:
-    """Singles court must project front-facing, convex, and big: a camera behind the
-    baseline sees the court fill a good share of the frame. Rejects fits onto clutter
-    such as a neighboring court's net mesh."""
+    """Singles court must project front-facing, convex, unmirrored, and big: a camera
+    behind the baseline sees the court fill a good share of the frame. Rejects fits onto
+    clutter such as a neighboring court's net mesh, and mirror-image fits, which only a
+    camera under the court could see (they can score as well as the true fit)."""
     corners = np.array([(-_SX, _BY), (_SX, _BY), (_SX, -_BY), (-_SX, -_BY)])
     p = np.c_[corners, np.ones(4)] @ h_court_to_image.T
     if np.any(p[:, 2] <= 0):
         return False
-    quad = (p[:, :2] / p[:, 2:3]).astype(np.float32)
-    if not cv2.isContourConvex(quad):
+    quad = p[:, :2] / p[:, 2:3]
+    if _signed_area(quad) <= 0:
         return False
-    return cv2.contourArea(quad) > min_area_frac * width * height
+    if not cv2.isContourConvex(quad.astype(np.float32)):
+        return False
+    return _signed_area(quad) > min_area_frac * width * height
+
+
+def _signed_area(quad: np.ndarray) -> float:
+    """Shoelace area in image coordinates (y down): positive when the court's far-left,
+    far-right, near-right, near-left corners run clockwise on screen, as seen from above."""
+    x, y = quad[:, 0], quad[:, 1]
+    return float(0.5 * np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
 
 
 def _refine(
@@ -375,9 +385,18 @@ def calibrate(
     if not proposals:
         raise ValueError("no court model fit found")
 
+    # Refinement uses RANSAC; a fixed seed makes the same video give the same fit.
+    cv2.setRNGSeed(0)
     samples = _model_samples()
     refined = [_refine(h, evidence[0].mask)[0] for h in proposals]
-    totals = [sum(_score(h, samples, ev.dist, ev.flat) for ev in evidence) for h in refined]
+    totals = [
+        sum(_score(h, samples, ev.dist, ev.flat) for ev in evidence)
+        if _plausible(h, wid, hgt)
+        else -np.inf
+        for h in refined
+    ]
+    if not np.isfinite(max(totals)):
+        raise ValueError("no court model fit found")
     best = int(np.argmax(totals))
     h_c2i, residual = _refine(refined[best], evidence[0].mask)
     calib = CourtCalibration(

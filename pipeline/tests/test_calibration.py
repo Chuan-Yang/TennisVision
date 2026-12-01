@@ -7,6 +7,7 @@ import pytest
 from tennisvision.calibration import (
     MODEL_LINES,
     CourtCalibration,
+    _plausible,
     calibrate,
     detect_lines,
     line_mask,
@@ -65,6 +66,21 @@ def test_calibrate_consensus_over_several_backgrounds() -> None:
     calib = calibrate([render_court(h_true, seed=s) for s in range(3)])
     court = calib.to_court(np.array([TRUE_POINTS["near_singles_left"]]))[0]
     assert court == pytest.approx(COURT_KEYPOINTS["near_singles_left"], abs=0.15)
+
+
+def test_mirrored_court_fit_is_implausible() -> None:
+    h_true = true_homography()
+    mirror = np.diag([-1.0, 1.0, 1.0])
+    assert _plausible(h_true, 1280, 720)
+    assert not _plausible(h_true @ mirror, 1280, 720)
+
+
+def test_calibrate_is_repeatable() -> None:
+    images = [render_court(true_homography(), seed=s) for s in range(2)]
+    cv2.setRNGSeed(123)
+    first = calibrate(images).image_to_court
+    cv2.setRNGSeed(456)
+    assert calibrate(images).image_to_court == pytest.approx(first)
 
 
 def test_calibrate_rejects_blank_image() -> None:
